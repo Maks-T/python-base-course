@@ -147,12 +147,23 @@ export type VideoScope = 'current' | 'demo3' | 'topic' | 'full';
 export type VideoExportFormat = 'webm' | 'mp4';
 export type AudioSourceMode = 'tts' | 'custom' | 'none';
 
+export interface SlideAudioRange {
+  part: 1 | 2;
+  partStartSec: number;
+  partEndSec: number;
+  /** Offset inside the combined (Part 1 + gap + Part 2) timeline */
+  startSec: number;
+  endSec: number;
+}
+
 export interface CustomAudioTrack {
   fileName: string;
   objectUrl: string;
   durationSec: number;
   sampleRate: number;
   monoSamples: Float32Array;
+  isBuiltIn?: boolean;
+  slideRanges?: Record<string, SlideAudioRange>;
 }
 
 export interface VideoExportOptions {

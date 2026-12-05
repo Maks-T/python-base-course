@@ -227,6 +227,47 @@ export function sliceMonoPcmToWav(
   };
 }
 
+/**
+ * Decodes an uncompressed 16-bit PCM RIFF/WAVE buffer directly into mono Float32 samples
+ * without requiring Web Audio's decodeAudioData.
+ */
+export function decodePcmWavToMonoFloat32(wavBytes: Uint8Array): {
+  sampleRate: number;
+  durationSec: number;
+  monoSamples: Float32Array;
+} {
+  const meta = inspectWav(wavBytes);
+  if (meta.bitsPerSample !== 16) {
+    throw new Error(`Unsupported PCM bit depth: ${meta.bitsPerSample}`);
+  }
+  const bytesPerFrame = meta.numChannels * 2;
+  const totalFrames = Math.floor(meta.dataByteLength / bytesPerFrame);
+  const view = new DataView(wavBytes.buffer, wavBytes.byteOffset, wavBytes.byteLength);
+  const mono = new Float32Array(totalFrames);
+
+  if (meta.numChannels === 1) {
+    for (let i = 0; i < totalFrames; i++) {
+      mono[i] = view.getInt16(meta.dataOffset + i * 2, true) / 32768;
+    }
+  } else {
+    const scale = 1 / (meta.numChannels * 32768);
+    for (let i = 0; i < totalFrames; i++) {
+      let sum = 0;
+      const frameOffset = meta.dataOffset + i * bytesPerFrame;
+      for (let c = 0; c < meta.numChannels; c++) {
+        sum += view.getInt16(frameOffset + c * 2, true);
+      }
+      mono[i] = sum * scale;
+    }
+  }
+
+  return {
+    sampleRate: meta.sampleRate,
+    durationSec: totalFrames / Math.max(1, meta.sampleRate),
+    monoSamples: mono,
+  };
+}
+
 function writeAscii(target: Uint8Array, offset: number, str: string): void {
   for (let i = 0; i < str.length; i++) {
     target[offset + i] = str.charCodeAt(i);

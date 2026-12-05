@@ -65,6 +65,7 @@ interface VideoStudioViewProps {
   customAudioError: string | null;
   onUploadCustomAudio: (file: File) => void;
   onClearCustomAudio: () => void;
+  onRestoreBuiltInAudio?: () => void;
 }
 
 interface ExportArtifact {
@@ -133,6 +134,7 @@ export function VideoStudioView({
   customAudioError,
   onUploadCustomAudio,
   onClearCustomAudio,
+  onRestoreBuiltInAudio,
 }: VideoStudioViewProps) {
   const [options, setOptions] = useState<VideoExportOptions>({
     scope: 'current',
@@ -146,7 +148,7 @@ export function VideoStudioView({
     styleId: 'educator',
     model: 'gemini-3.8-flash-tts',
     useVoiceover: true,
-    audioSource: customAudio ? 'custom' : 'tts',
+    audioSource: customAudio || customAudioLoading ? 'custom' : 'tts',
     includeNaturalBreaths: true,
   });
 
@@ -253,25 +255,42 @@ export function VideoStudioView({
 
   const previewSlide = selectedSlides[0] ?? COURSE_SLIDES[0];
 
-  const getCustomSlideDurationSec = useCallback(
-    (slide: CourseSlide): number | null => {
-      const override = perSlideAudio[slide.id];
-      if (override) return Math.max(1.5, override.durationSec);
+  const getCustomSlideRange = useCallback(
+    (slide: CourseSlide): { startSec: number; endSec: number } | null => {
       if (!customAudio) return null;
+      const mapped = customAudio.slideRanges?.[slide.id];
+      if (mapped) {
+        return {
+          startSec: Math.min(mapped.startSec, customAudio.durationSec),
+          endSec: Math.min(mapped.endSec, customAudio.durationSec),
+        };
+      }
       const seg = segments[slide.segmentIndex];
       if (
         options.scope === 'current' &&
         customAudio.durationSec < (seg?.startSec ?? 0) + 1
       ) {
-        return Math.max(1.5, customAudio.durationSec);
+        return { startSec: 0, endSec: customAudio.durationSec };
       }
-      if (!seg) return Math.max(1.5, customAudio.durationSec);
-      const start = Math.min(seg.startSec, customAudio.durationSec);
-      const end = Math.min(seg.endSec, customAudio.durationSec);
-      const span = end - start;
+      if (!seg) return { startSec: 0, endSec: customAudio.durationSec };
+      return {
+        startSec: Math.min(seg.startSec, customAudio.durationSec),
+        endSec: Math.min(seg.endSec, customAudio.durationSec),
+      };
+    },
+    [customAudio, segments, options.scope]
+  );
+
+  const getCustomSlideDurationSec = useCallback(
+    (slide: CourseSlide): number | null => {
+      const override = perSlideAudio[slide.id];
+      if (override) return Math.max(1.5, override.durationSec);
+      const range = getCustomSlideRange(slide);
+      if (!range) return null;
+      const span = range.endSec - range.startSec;
       return span >= 0.2 ? Math.max(1.5, span) : null;
     },
-    [perSlideAudio, customAudio, segments, options.scope]
+    [perSlideAudio, getCustomSlideRange]
   );
 
   const previewSlideDurationSec = useMemo(() => {
@@ -497,14 +516,9 @@ export function VideoStudioView({
       if (override) {
         audioSrc = override.objectUrl;
       } else if (customAudio) {
-        const seg = segments[slide.segmentIndex];
-        const useWhole =
-          options.scope === 'current' &&
-          customAudio.durationSec < (seg?.startSec ?? 0) + 1;
-        const startSec = useWhole ? 0 : (seg?.startSec ?? 0);
-        const endSec = useWhole
-          ? customAudio.durationSec
-          : Math.min(customAudio.durationSec, seg?.endSec ?? customAudio.durationSec);
+        const range = getCustomSlideRange(slide);
+        const startSec = range?.startSec ?? 0;
+        const endSec = range?.endSec ?? customAudio.durationSec;
         const { wavBytes, durationSec } = sliceMonoPcmToWav(
           customAudio.monoSamples,
           customAudio.sampleRate,
@@ -729,16 +743,9 @@ export function VideoStudioView({
               wavBytes,
             });
           } else if (customAudio) {
-            const useWholeClip =
-              options.scope === 'current' &&
-              customAudio.durationSec < (seg?.startSec ?? 0) + 1;
-            const startSec = useWholeClip ? 0 : (seg?.startSec ?? 0);
-            const endSec = useWholeClip
-              ? customAudio.durationSec
-              : Math.min(
-                  customAudio.durationSec,
-                  seg?.endSec ?? customAudio.durationSec
-                );
+            const range = getCustomSlideRange(slide);
+            const startSec = range?.startSec ?? 0;
+            const endSec = range?.endSec ?? customAudio.durationSec;
             const { wavBytes, durationSec } = sliceMonoPcmToWav(
               customAudio.monoSamples,
               customAudio.sampleRate,
@@ -1648,22 +1655,56 @@ export function VideoStudioView({
                       className="h-8 w-full"
                     />
 
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <span className="text-[11px] text-[var(--nb-muted)]">
-                        Автонарезка по таймкодам SRT для всех 48 слайдов.
+                        {customAudio.isBuiltIn
+                          ? 'Обе части (Вступление–5.5 и 5.6–Заключение) синхронизированы по всем 48 слайдам.'
+                          : 'Автонарезка по таймкодам SRT для всех 48 слайдов.'}
                       </span>
-                      <button
-                        type="button"
-                        disabled={isBusy || customAudioLoading}
-                        onClick={() => fullAudioInputRef.current?.click()}
-                        className="shrink-0 text-[11px] font-medium text-[var(--nb-blue)] hover:underline"
-                      >
-                        Заменить
-                      </button>
+                      <div className="flex items-center gap-2.5">
+                        {!customAudio.isBuiltIn && onRestoreBuiltInAudio && (
+                          <button
+                            type="button"
+                            disabled={isBusy || customAudioLoading}
+                            onClick={onRestoreBuiltInAudio}
+                            className="shrink-0 text-[11px] font-medium text-[var(--nb-green)] hover:underline"
+                          >
+                            Встроенная озвучка
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isBusy || customAudioLoading}
+                          onClick={() => fullAudioInputRef.current?.click()}
+                          className="shrink-0 text-[11px] font-medium text-[var(--nb-blue)] hover:underline"
+                        >
+                          {customAudio.isBuiltIn ? 'Загрузить свой файл' : 'Заменить'}
+                        </button>
+                      </div>
                     </div>
                   </div>
                 ) : (
                   <div className="space-y-2 text-center">
+                    {onRestoreBuiltInAudio && (
+                      <button
+                        type="button"
+                        disabled={isBusy || customAudioLoading}
+                        onClick={onRestoreBuiltInAudio}
+                        data-testid="studio-restore-builtin-audio-btn"
+                        className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-[var(--nb-green)] bg-[var(--nb-green-soft)] px-3 text-xs font-semibold text-[var(--nb-green)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                      >
+                        {customAudioLoading ? (
+                          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                        ) : (
+                          <FileAudio className="h-4 w-4" aria-hidden="true" />
+                        )}
+                        <span>
+                          {customAudioLoading
+                            ? 'Загрузка встроенной озвучки…'
+                            : 'Вернуть встроенную озвучку курса (ч. 1 + ч. 2)'}
+                        </span>
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={isBusy || customAudioLoading}
@@ -1679,7 +1720,7 @@ export function VideoStudioView({
                       <span>
                         {customAudioLoading
                           ? 'Декодирование аудио…'
-                          : 'Загрузить аудиофайл (.mp3, .wav, .m4a)'}
+                          : 'Загрузить свой аудиофайл (.mp3, .wav, .m4a)'}
                       </span>
                     </button>
                     <p className="text-[11px] leading-relaxed text-[var(--nb-muted)]">

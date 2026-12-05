@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {
   buildWavFromPcm,
   concatWavClips,
+  decodePcmWavToMonoFloat32,
+  encodeFloat32MonoToWav,
   inspectWav,
   mixChannelsToMono,
   sliceMonoPcmToWav,
@@ -48,5 +50,17 @@ test('mixes multi-channel Float32 PCM to mono and slices exact WAV time range', 
   assert.equal(meta.numChannels, 1);
   assert.equal(meta.bitsPerSample, 16);
   assert.equal(meta.durationSec, 1.5);
+});
+
+test('decodes 16-bit PCM WAV directly to mono Float32Array', () => {
+  const src = new Float32Array([0, 0.5, -0.5, 0.25, -0.25]);
+  const wav = encodeFloat32MonoToWav(src, 24000);
+  const decoded = decodePcmWavToMonoFloat32(wav);
+
+  assert.equal(decoded.sampleRate, 24000);
+  assert.equal(decoded.monoSamples.length, src.length);
+  for (let i = 0; i < src.length; i++) {
+    assert.ok(Math.abs(decoded.monoSamples[i] - src[i]) < 1e-3);
+  }
 });
 

@@ -55,6 +55,7 @@ interface PlayerViewProps {
   onChangeVoiceName: (name: VoiceName) => void;
   onUploadCustomAudio: (file: File) => void;
   onClearCustomAudio: () => void;
+  onRestoreBuiltInAudio?: () => void;
   onToggleTheme: () => void;
   onOpenStudioForCurrent: () => void;
 }
@@ -89,6 +90,7 @@ export function PlayerView({
   onChangeVoiceName,
   onUploadCustomAudio,
   onClearCustomAudio,
+  onRestoreBuiltInAudio,
   onToggleTheme,
   onOpenStudioForCurrent,
 }: PlayerViewProps) {
@@ -145,7 +147,11 @@ export function PlayerView({
             {formatTimecode(currentTimeSec)} / {formatTimecode(totalDurationSec)}
           </span>
           <span aria-hidden="true">·</span>
-          <span>Синхронизация по SRT</span>
+          <span>
+            {customAudio?.isBuiltIn
+              ? 'Синхронизация с озвучкой'
+              : 'Синхронизация по SRT'}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -202,9 +208,12 @@ export function PlayerView({
           />
 
           {customAudio ? (
-            <div className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--nb-green)] bg-[var(--nb-green-soft)] pl-2.5 pr-1.5 text-xs font-medium text-[var(--nb-green)]">
+            <div
+              data-testid="player-loaded-audio-badge"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--nb-green)] bg-[var(--nb-green-soft)] pl-2.5 pr-1.5 text-xs font-medium text-[var(--nb-green)]"
+            >
               <FileAudio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-              <span className="max-w-[140px] truncate" title={customAudio.fileName}>
+              <span className="max-w-[190px] truncate" title={customAudio.fileName}>
                 {customAudio.fileName}
               </span>
               <span className="font-mono text-[11px] opacity-80 tabular-nums">
@@ -220,20 +229,36 @@ export function PlayerView({
               </button>
             </div>
           ) : (
-            <button
-              type="button"
-              disabled={customAudioLoading}
-              onClick={() => audioInputRef.current?.click()}
-              data-testid="player-upload-audio-btn"
-              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--nb-line)] bg-[var(--nb-bg)] px-3 text-xs font-medium text-[var(--nb-ink)] transition-colors hover:border-[var(--nb-blue)] hover:text-[var(--nb-blue)] disabled:opacity-50 whitespace-nowrap"
-            >
-              {customAudioLoading ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              ) : (
-                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+            <div className="inline-flex items-center gap-1.5">
+              {onRestoreBuiltInAudio && (
+                <button
+                  type="button"
+                  disabled={customAudioLoading}
+                  onClick={onRestoreBuiltInAudio}
+                  data-testid="player-restore-builtin-audio-btn"
+                  className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--nb-green)] bg-[var(--nb-green-soft)] px-2.5 text-xs font-medium text-[var(--nb-green)] transition-opacity hover:opacity-90 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {customAudioLoading ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                  ) : (
+                    <FileAudio className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                  <span>
+                    {customAudioLoading ? 'Загрузка озвучки…' : 'Встроенная озвучка'}
+                  </span>
+                </button>
               )}
-              <span>{customAudioLoading ? 'Декодирование…' : 'Загрузить аудио'}</span>
-            </button>
+              <button
+                type="button"
+                disabled={customAudioLoading}
+                onClick={() => audioInputRef.current?.click()}
+                data-testid="player-upload-audio-btn"
+                className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--nb-line)] bg-[var(--nb-bg)] px-3 text-xs font-medium text-[var(--nb-ink)] transition-colors hover:border-[var(--nb-blue)] hover:text-[var(--nb-blue)] disabled:opacity-50 whitespace-nowrap"
+              >
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>Загрузить аудио</span>
+              </button>
+            </div>
           )}
 
           <button

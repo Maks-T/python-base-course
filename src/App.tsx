@@ -7,13 +7,22 @@ import { RobotLabView } from './components/RobotLabView';
 import { SubtitlesView } from './components/SubtitlesView';
 import { VideoStudioView } from './components/VideoStudioView';
 import {
+  BUILT_IN_AUDIO_PARTS,
+  BUILT_IN_SLIDE_AUDIO_RANGES,
+  remapSegmentsToBuiltInAudio,
+} from './data/builtInAudio';
+import {
   findActiveCue,
   findSegmentIndexAtTime,
   groupCuesIntoSegments,
   parseSrt,
 } from './utils/srt';
 import { fetchTtsStatus, synthesizeSlideSpeech } from './utils/ttsClient';
-import { mixChannelsToMono } from './utils/wav';
+import {
+  concatWavClips,
+  decodePcmWavToMonoFloat32,
+  mixChannelsToMono,
+} from './utils/wav';
 import type {
   CustomAudioTrack,
   SlideSegment,
@@ -49,8 +58,8 @@ export default function App() {
   );
 
   // Subtitles state loaded directly from the attached SRT asset
-  const [cues, setCues] = useState<SubtitleCue[]>([]);
-  const [segments, setSegments] = useState<SlideSegment[]>([]);
+  const [rawCues, setRawCues] = useState<SubtitleCue[]>([]);
+  const [rawSegments, setRawSegments] = useState<SlideSegment[]>([]);
   const [srtError, setSrtError] = useState<string | null>(null);
 
   // Playback state
@@ -95,9 +104,73 @@ export default function App() {
     }
   }, [completedTopics]);
 
-  // Load SRT file and check TTS status on mount
+  const loadBuiltInCourseAudio = useCallback(async (signal?: AbortSignal) => {
+    setCustomAudioError(null);
+    setCustomAudioLoading(true);
+    let tempUrl: string | null = null;
+    try {
+      const [res1, res2] = await Promise.all([
+        fetch(BUILT_IN_AUDIO_PARTS.part1Url, { signal }),
+        fetch(BUILT_IN_AUDIO_PARTS.part2Url, { signal }),
+      ]);
+      if (!res1.ok || !res2.ok) {
+        throw new Error('Не удалось загрузить встроенную озвучку курса.');
+      }
+      const [buf1, buf2] = await Promise.all([
+        res1.arrayBuffer(),
+        res2.arrayBuffer(),
+      ]);
+      if (signal?.aborted) return;
+
+      const mergedWav = concatWavClips(
+        [new Uint8Array(buf1), new Uint8Array(buf2)],
+        BUILT_IN_AUDIO_PARTS.gapBetweenPartsSec
+      );
+      const decoded = decodePcmWavToMonoFloat32(mergedWav);
+      if (signal?.aborted) return;
+
+      const wavCopy = new Uint8Array(mergedWav.byteLength);
+      wavCopy.set(mergedWav);
+      tempUrl = URL.createObjectURL(
+        new Blob([wavCopy.buffer], { type: 'audio/wav' })
+      );
+
+      if (customAudioUrlRef.current) {
+        URL.revokeObjectURL(customAudioUrlRef.current);
+      }
+      customAudioUrlRef.current = tempUrl;
+
+      setHumanVoiceEnabled(false);
+      setVoiceError(null);
+      setCustomAudio({
+        fileName: BUILT_IN_AUDIO_PARTS.displayName,
+        objectUrl: tempUrl,
+        durationSec: decoded.durationSec,
+        sampleRate: decoded.sampleRate,
+        monoSamples: decoded.monoSamples,
+        isBuiltIn: true,
+        slideRanges: BUILT_IN_SLIDE_AUDIO_RANGES,
+      });
+    } catch (err) {
+      if (signal?.aborted) return;
+      if (tempUrl) URL.revokeObjectURL(tempUrl);
+      setCustomAudioError(
+        err instanceof Error
+          ? err.message
+          : 'Не удалось загрузить встроенную озвучку курса.'
+      );
+    } finally {
+      if (!signal?.aborted) {
+        setCustomAudioLoading(false);
+      }
+    }
+  }, []);
+
+  // Load SRT file, built-in 2-part voiceover, and check TTS status on mount
   useEffect(() => {
     let cancelled = false;
+    const audioAbort = new AbortController();
+
     fetch(SRT_ASSET_URL)
       .then((res) => {
         if (!res.ok) throw new Error('Не удалось загрузить файл субтитров.');
@@ -107,8 +180,8 @@ export default function App() {
         if (cancelled) return;
         const parsedCues = parseSrt(raw);
         const parsedSegments = groupCuesIntoSegments(parsedCues);
-        setCues(parsedCues);
-        setSegments(parsedSegments);
+        setRawCues(parsedCues);
+        setRawSegments(parsedSegments);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -124,15 +197,30 @@ export default function App() {
       }
     });
 
+    loadBuiltInCourseAudio(audioAbort.signal);
+
     return () => {
       cancelled = true;
+      audioAbort.abort();
     };
-  }, []);
+  }, [loadBuiltInCourseAudio]);
 
-  const totalDurationSec = useMemo(
-    () => (cues.length > 0 ? cues[cues.length - 1].endSec : 892),
-    [cues]
-  );
+  // Synchronize subtitle cues & slide timestamps to the built-in voiceover when active
+  const { cues, segments, totalDurationSec } = useMemo(() => {
+    if (customAudio?.slideRanges && rawSegments.length > 0) {
+      return remapSegmentsToBuiltInAudio(
+        rawSegments,
+        COURSE_SLIDES,
+        customAudio.slideRanges
+      );
+    }
+    return {
+      cues: rawCues,
+      segments: rawSegments,
+      totalDurationSec:
+        rawCues.length > 0 ? rawCues[rawCues.length - 1].endSec : 892,
+    };
+  }, [customAudio?.slideRanges, rawCues, rawSegments]);
 
   const activeSlideIndex = useMemo(() => {
     const idx = findSegmentIndexAtTime(segments, currentTimeSec);
@@ -604,6 +692,7 @@ export default function App() {
             onChangeVoiceName={setVoiceName}
             onUploadCustomAudio={handleUploadCustomAudio}
             onClearCustomAudio={handleClearCustomAudio}
+            onRestoreBuiltInAudio={() => loadBuiltInCourseAudio()}
             onToggleTheme={() =>
               setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
             }
@@ -625,6 +714,7 @@ export default function App() {
             customAudioError={customAudioError}
             onUploadCustomAudio={handleUploadCustomAudio}
             onClearCustomAudio={handleClearCustomAudio}
+            onRestoreBuiltInAudio={() => loadBuiltInCourseAudio()}
           />
         )}
 
