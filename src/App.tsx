@@ -13,7 +13,13 @@ import {
   parseSrt,
 } from './utils/srt';
 import { fetchTtsStatus, synthesizeSlideSpeech } from './utils/ttsClient';
-import type { SlideSegment, SubtitleCue, VoiceName } from './types/course';
+import { mixChannelsToMono } from './utils/wav';
+import type {
+  CustomAudioTrack,
+  SlideSegment,
+  SubtitleCue,
+  VoiceName,
+} from './types/course';
 
 const SRT_ASSET_URL = '/assets/aistudio/Python_kurs_subtitry_9b6dba23.srt';
 
@@ -62,6 +68,13 @@ export default function App() {
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
   const voiceAbortRef = useRef<AbortController | null>(null);
+
+  // Ready-made user-uploaded audio track shared between Player and Video Studio
+  const [customAudio, setCustomAudio] = useState<CustomAudioTrack | null>(null);
+  const [customAudioLoading, setCustomAudioLoading] = useState(false);
+  const [customAudioError, setCustomAudioError] = useState<string | null>(null);
+  const customAudioElRef = useRef<HTMLAudioElement | null>(null);
+  const customAudioUrlRef = useRef<string | null>(null);
 
   // Apply theme to <html>
   useEffect(() => {
@@ -143,9 +156,162 @@ export default function App() {
     }
   }, [activeSlideIndex, completedTopics]);
 
-  // Timer-based synchronized playback when human voice is OFF
+  const handleUploadCustomAudio = useCallback(async (file: File) => {
+    setCustomAudioError(null);
+    if (file.size > 250 * 1024 * 1024) {
+      setCustomAudioError('Файл слишком большой (максимум 250 МБ).');
+      return;
+    }
+
+    setCustomAudioLoading(true);
+    let tempUrl: string | null = null;
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const audioCtx = new AudioContext();
+      let decoded: AudioBuffer;
+      try {
+        decoded = await audioCtx.decodeAudioData(arrayBuf.slice(0));
+      } finally {
+        await audioCtx.close().catch(() => {});
+      }
+
+      const channels: Float32Array[] = [];
+      for (let c = 0; c < decoded.numberOfChannels; c++) {
+        channels.push(decoded.getChannelData(c));
+      }
+      const monoSamples = mixChannelsToMono(channels);
+
+      tempUrl = URL.createObjectURL(file);
+      if (customAudioUrlRef.current) {
+        URL.revokeObjectURL(customAudioUrlRef.current);
+      }
+      customAudioUrlRef.current = tempUrl;
+
+      setHumanVoiceEnabled(false);
+      setVoiceError(null);
+      setCustomAudio({
+        fileName: file.name,
+        objectUrl: tempUrl,
+        durationSec: decoded.duration,
+        sampleRate: decoded.sampleRate,
+        monoSamples,
+      });
+    } catch {
+      if (tempUrl) URL.revokeObjectURL(tempUrl);
+      setCustomAudioError(
+        'Не удалось декодировать аудиофайл. Используйте MP3, WAV, M4A, OGG или WebM.'
+      );
+    } finally {
+      setCustomAudioLoading(false);
+    }
+  }, []);
+
+  const handleClearCustomAudio = useCallback(() => {
+    if (customAudioElRef.current) {
+      customAudioElRef.current.pause();
+      customAudioElRef.current = null;
+    }
+    if (customAudioUrlRef.current) {
+      URL.revokeObjectURL(customAudioUrlRef.current);
+      customAudioUrlRef.current = null;
+    }
+    setCustomAudio(null);
+    setCustomAudioError(null);
+    setIsPlaying(false);
+  }, []);
+
+  // Revoke uploaded audio object URL on unmount
   useEffect(() => {
-    if (!isPlaying || humanVoiceEnabled) return;
+    return () => {
+      if (customAudioElRef.current) {
+        customAudioElRef.current.pause();
+        customAudioElRef.current = null;
+      }
+      if (customAudioUrlRef.current) {
+        URL.revokeObjectURL(customAudioUrlRef.current);
+        customAudioUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  // Bind HTMLAudioElement when customAudio changes
+  useEffect(() => {
+    if (customAudioElRef.current) {
+      customAudioElRef.current.pause();
+      customAudioElRef.current = null;
+    }
+    if (!customAudio) return;
+    const el = new Audio(customAudio.objectUrl);
+    el.preload = 'auto';
+    el.playbackRate = playbackRate;
+    customAudioElRef.current = el;
+    return () => {
+      el.pause();
+    };
+  }, [customAudio]);
+
+  // Keep custom audio playback rate in sync
+  useEffect(() => {
+    if (customAudioElRef.current) {
+      customAudioElRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate]);
+
+  // Synchronized playback driven by user's ready-made audio track
+  useEffect(() => {
+    const el = customAudioElRef.current;
+    if (!customAudio || !el) return;
+
+    if (!isPlaying || activeView !== 'player') {
+      el.pause();
+      return;
+    }
+
+    let cancelled = false;
+    let rafId = 0;
+
+    const targetTime = Math.max(
+      0,
+      Math.min(currentTimeSec, Math.max(0, customAudio.durationSec - 0.05))
+    );
+    if (Math.abs(el.currentTime - targetTime) > 0.35) {
+      el.currentTime = targetTime;
+    }
+    el.playbackRate = playbackRate;
+
+    const syncLoop = () => {
+      if (cancelled || el.paused) return;
+      setCurrentTimeSec(el.currentTime);
+      rafId = window.requestAnimationFrame(syncLoop);
+    };
+
+    el.onended = () => {
+      if (!cancelled) setIsPlaying(false);
+    };
+
+    el.play()
+      .then(() => {
+        if (!cancelled) {
+          rafId = window.requestAnimationFrame(syncLoop);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsPlaying(false);
+          setCustomAudioError('Браузер заблокировал автовоспроизведение. Нажмите «Воспроизвести» ещё раз.');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+      el.pause();
+    };
+  }, [isPlaying, activeView, customAudio, playbackRate]);
+
+  // Timer-based synchronized playback when human voice and custom audio are both OFF
+  useEffect(() => {
+    if (!isPlaying || humanVoiceEnabled || customAudio) return;
     let lastTs = performance.now();
     let rafId = 0;
 
@@ -165,7 +331,7 @@ export default function App() {
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, humanVoiceEnabled, playbackRate, totalDurationSec]);
+  }, [isPlaying, humanVoiceEnabled, customAudio, playbackRate, totalDurationSec]);
 
   // Real human-like Gemini 3.8 TTS audio playback synced to slide & subtitles when humanVoiceEnabled is ON
   useEffect(() => {
@@ -175,7 +341,7 @@ export default function App() {
       audioElRef.current = null;
     }
 
-    if (!isPlaying || !humanVoiceEnabled || activeView !== 'player') {
+    if (!isPlaying || !humanVoiceEnabled || customAudio || activeView !== 'player') {
       setVoiceLoading(false);
       return;
     }
@@ -278,6 +444,7 @@ export default function App() {
   }, [
     isPlaying,
     humanVoiceEnabled,
+    customAudio,
     activeSlideIndex,
     activeView,
     voiceName,
@@ -285,15 +452,28 @@ export default function App() {
     playbackRate,
   ]);
 
+  const handleSeek = useCallback(
+    (timeSec: number) => {
+      setCurrentTimeSec(timeSec);
+      if (customAudio && customAudioElRef.current) {
+        customAudioElRef.current.currentTime = Math.max(
+          0,
+          Math.min(timeSec, Math.max(0, customAudio.durationSec - 0.05))
+        );
+      }
+    },
+    [customAudio]
+  );
+
   const handleSelectSlide = useCallback(
     (slideIndex: number) => {
       const clamped = Math.max(0, Math.min(COURSE_SLIDES.length - 1, slideIndex));
       const seg = segments[clamped];
       if (seg) {
-        setCurrentTimeSec(seg.startSec + 0.05);
+        handleSeek(seg.startSec + 0.05);
       }
     },
-    [segments]
+    [segments, handleSeek]
   );
 
   // Keyboard shortcuts in Player view
@@ -347,7 +527,7 @@ export default function App() {
   };
 
   const handleJumpToMoment = (timeSec: number) => {
-    setCurrentTimeSec(timeSec);
+    handleSeek(timeSec);
     setActiveView('player');
     window.scrollTo({ top: 0, behavior: 'auto' });
   };
@@ -404,18 +584,26 @@ export default function App() {
             voiceLoading={voiceLoading}
             voiceError={voiceError}
             voiceName={voiceName}
+            customAudio={customAudio}
+            customAudioLoading={customAudioLoading}
+            customAudioError={customAudioError}
             theme={theme}
             completedTopics={completedTopics}
             onTogglePlay={() => setIsPlaying((p) => !p)}
-            onSeek={(t) => setCurrentTimeSec(t)}
+            onSeek={handleSeek}
             onSelectSlide={handleSelectSlide}
             onSetPlaybackRate={setPlaybackRate}
             onToggleCaptions={() => setShowCaptions((c) => !c)}
             onToggleHumanVoice={() => {
               setVoiceError(null);
+              if (customAudio) {
+                handleClearCustomAudio();
+              }
               setHumanVoiceEnabled((v) => !v);
             }}
             onChangeVoiceName={setVoiceName}
+            onUploadCustomAudio={handleUploadCustomAudio}
+            onClearCustomAudio={handleClearCustomAudio}
             onToggleTheme={() =>
               setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
             }
@@ -432,6 +620,11 @@ export default function App() {
             ffmpegAvailable={ffmpegAvailable}
             voiceName={voiceName}
             onChangeVoiceName={setVoiceName}
+            customAudio={customAudio}
+            customAudioLoading={customAudioLoading}
+            customAudioError={customAudioError}
+            onUploadCustomAudio={handleUploadCustomAudio}
+            onClearCustomAudio={handleClearCustomAudio}
           />
         )}
 

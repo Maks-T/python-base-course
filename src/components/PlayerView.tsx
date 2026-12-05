@@ -3,6 +3,7 @@ import {
   Captions,
   ChevronLeft,
   ChevronRight,
+  FileAudio,
   Film,
   Loader2,
   Moon,
@@ -10,14 +11,17 @@ import {
   Play,
   Search,
   Sun,
+  Upload,
   Volume2,
   VolumeX,
+  X,
 } from 'lucide-react';
 import { COURSE_SLIDES, COURSE_TOPICS } from '../data/courseData';
 import { VOICE_OPTIONS } from '../data/voiceOptions';
 import { formatTimecode, searchSubtitles } from '../utils/srt';
 import { SlideContent } from './SlideContent';
 import type {
+  CustomAudioTrack,
   SlideSegment,
   SubtitleCue,
   VoiceName,
@@ -37,6 +41,9 @@ interface PlayerViewProps {
   voiceLoading: boolean;
   voiceError: string | null;
   voiceName: VoiceName;
+  customAudio: CustomAudioTrack | null;
+  customAudioLoading: boolean;
+  customAudioError: string | null;
   theme: 'light' | 'dark';
   completedTopics: Record<string, boolean>;
   onTogglePlay: () => void;
@@ -46,6 +53,8 @@ interface PlayerViewProps {
   onToggleCaptions: () => void;
   onToggleHumanVoice: () => void;
   onChangeVoiceName: (name: VoiceName) => void;
+  onUploadCustomAudio: (file: File) => void;
+  onClearCustomAudio: () => void;
   onToggleTheme: () => void;
   onOpenStudioForCurrent: () => void;
 }
@@ -66,6 +75,9 @@ export function PlayerView({
   voiceLoading,
   voiceError,
   voiceName,
+  customAudio,
+  customAudioLoading,
+  customAudioError,
   theme,
   completedTopics,
   onTogglePlay,
@@ -75,12 +87,15 @@ export function PlayerView({
   onToggleCaptions,
   onToggleHumanVoice,
   onChangeVoiceName,
+  onUploadCustomAudio,
+  onClearCustomAudio,
   onToggleTheme,
   onOpenStudioForCurrent,
 }: PlayerViewProps) {
   const [sideTab, setSideTab] = useState<'subtitles' | 'outline'>('subtitles');
   const [searchQuery, setSearchQuery] = useState('');
   const activeCueBtnRef = useRef<HTMLButtonElement | null>(null);
+  const audioInputRef = useRef<HTMLInputElement | null>(null);
 
   const activeSlide = COURSE_SLIDES[activeSlideIndex] ?? COURSE_SLIDES[0];
 
@@ -173,6 +188,54 @@ export function PlayerView({
             </label>
           )}
 
+          <input
+            ref={audioInputRef}
+            type="file"
+            accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm"
+            className="hidden"
+            data-testid="player-audio-file-input"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              if (file) onUploadCustomAudio(file);
+              e.target.value = '';
+            }}
+          />
+
+          {customAudio ? (
+            <div className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--nb-green)] bg-[var(--nb-green-soft)] pl-2.5 pr-1.5 text-xs font-medium text-[var(--nb-green)]">
+              <FileAudio className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+              <span className="max-w-[140px] truncate" title={customAudio.fileName}>
+                {customAudio.fileName}
+              </span>
+              <span className="font-mono text-[11px] opacity-80 tabular-nums">
+                {formatTimecode(customAudio.durationSec)}
+              </span>
+              <button
+                type="button"
+                onClick={onClearCustomAudio}
+                aria-label="Удалить загруженное аудио"
+                className="ml-0.5 inline-flex h-6 w-6 items-center justify-center rounded-md hover:bg-[var(--nb-bg)]/50"
+              >
+                <X className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={customAudioLoading}
+              onClick={() => audioInputRef.current?.click()}
+              data-testid="player-upload-audio-btn"
+              className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--nb-line)] bg-[var(--nb-bg)] px-3 text-xs font-medium text-[var(--nb-ink)] transition-colors hover:border-[var(--nb-blue)] hover:text-[var(--nb-blue)] disabled:opacity-50 whitespace-nowrap"
+            >
+              {customAudioLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Upload className="h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              <span>{customAudioLoading ? 'Декодирование…' : 'Загрузить аудио'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onOpenStudioForCurrent}
@@ -197,12 +260,12 @@ export function PlayerView({
         </div>
       </div>
 
-      {voiceError && (
+      {(voiceError || customAudioError) && (
         <div
           role="alert"
           className="mb-4 rounded-xl border border-[var(--nb-red-line)] bg-[var(--nb-red-soft)] px-4 py-3 text-sm text-[var(--nb-red)]"
         >
-          {voiceError}
+          {customAudioError || voiceError}
         </div>
       )}
 

@@ -145,6 +145,15 @@ export interface GeneratedAudioClip {
 export type VideoResolution = '1080p' | '720p';
 export type VideoScope = 'current' | 'demo3' | 'topic' | 'full';
 export type VideoExportFormat = 'webm' | 'mp4';
+export type AudioSourceMode = 'tts' | 'custom' | 'none';
+
+export interface CustomAudioTrack {
+  fileName: string;
+  objectUrl: string;
+  durationSec: number;
+  sampleRate: number;
+  monoSamples: Float32Array;
+}
 
 export interface VideoExportOptions {
   scope: VideoScope;
@@ -154,6 +163,7 @@ export interface VideoExportOptions {
   burnSubtitles: boolean;
   showProgressBar: boolean;
   exportFormat: VideoExportFormat;
+  audioSource: AudioSourceMode;
   voiceName: VoiceName;
   styleId: VoiceStyleId;
   model: TtsModel;

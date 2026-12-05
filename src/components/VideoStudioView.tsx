@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  FileAudio,
   FileText,
   Film,
   Loader2,
@@ -10,7 +11,9 @@ import {
   Play,
   RefreshCw,
   Square,
+  Upload,
   Volume2,
+  X,
 } from 'lucide-react';
 import { COURSE_SLIDES, COURSE_TOPICS } from '../data/courseData';
 import { VOICE_OPTIONS, VOICE_STYLE_OPTIONS } from '../data/voiceOptions';
@@ -27,9 +30,17 @@ import {
   uint8ArrayToBase64,
   type TtsCacheStatus,
 } from '../utils/ttsClient';
-import { base64ToUint8Array, concatWavClips } from '../utils/wav';
+import {
+  base64ToUint8Array,
+  concatWavClips,
+  encodeFloat32MonoToWav,
+  mixChannelsToMono,
+  sliceMonoPcmToWav,
+} from '../utils/wav';
 import type {
+  AudioSourceMode,
   CourseSlide,
+  CustomAudioTrack,
   SlideSegment,
   SubtitleCue,
   TtsModel,
@@ -49,6 +60,11 @@ interface VideoStudioViewProps {
   ffmpegAvailable: boolean;
   voiceName: VoiceName;
   onChangeVoiceName: (v: VoiceName) => void;
+  customAudio: CustomAudioTrack | null;
+  customAudioLoading: boolean;
+  customAudioError: string | null;
+  onUploadCustomAudio: (file: File) => void;
+  onClearCustomAudio: () => void;
 }
 
 interface ExportArtifact {
@@ -112,6 +128,11 @@ export function VideoStudioView({
   ffmpegAvailable,
   voiceName,
   onChangeVoiceName,
+  customAudio,
+  customAudioLoading,
+  customAudioError,
+  onUploadCustomAudio,
+  onClearCustomAudio,
 }: VideoStudioViewProps) {
   const [options, setOptions] = useState<VideoExportOptions>({
     scope: 'current',
@@ -125,12 +146,46 @@ export function VideoStudioView({
     styleId: 'educator',
     model: 'gemini-3.8-flash-tts',
     useVoiceover: true,
+    audioSource: customAudio ? 'custom' : 'tts',
     includeNaturalBreaths: true,
   });
+
+  // Optional per-slide custom audio overrides
+  const [perSlideAudio, setPerSlideAudio] = useState<
+    Record<string, CustomAudioTrack>
+  >({});
+  const [perSlideLoading, setPerSlideLoading] = useState(false);
+  const [perSlideError, setPerSlideError] = useState<string | null>(null);
+  const fullAudioInputRef = useRef<HTMLInputElement | null>(null);
+  const slideAudioInputRef = useRef<HTMLInputElement | null>(null);
+  const perSlideAudioRef = useRef<Record<string, CustomAudioTrack>>({});
+
+  useEffect(() => {
+    perSlideAudioRef.current = perSlideAudio;
+  }, [perSlideAudio]);
+
+  useEffect(() => {
+    return () => {
+      Object.values(perSlideAudioRef.current).forEach((track) => {
+        URL.revokeObjectURL(track.objectUrl);
+      });
+    };
+  }, []);
 
   useEffect(() => {
     setOptions((prev) => ({ ...prev, voiceName }));
   }, [voiceName]);
+
+  // Automatically switch to 'custom' audio mode when user uploads a track
+  useEffect(() => {
+    if (customAudio) {
+      setOptions((prev) => ({
+        ...prev,
+        audioSource: 'custom',
+        useVoiceover: true,
+      }));
+    }
+  }, [customAudio]);
 
   // Keep defaultTheme usable if user toggles it outside; studio defaults to dark for coding readability
   void defaultTheme;
@@ -197,21 +252,65 @@ export function VideoStudioView({
   }, [options.scope, options.topicId, previewSlideIdx]);
 
   const previewSlide = selectedSlides[0] ?? COURSE_SLIDES[0];
+
+  const getCustomSlideDurationSec = useCallback(
+    (slide: CourseSlide): number | null => {
+      const override = perSlideAudio[slide.id];
+      if (override) return Math.max(1.5, override.durationSec);
+      if (!customAudio) return null;
+      const seg = segments[slide.segmentIndex];
+      if (
+        options.scope === 'current' &&
+        customAudio.durationSec < (seg?.startSec ?? 0) + 1
+      ) {
+        return Math.max(1.5, customAudio.durationSec);
+      }
+      if (!seg) return Math.max(1.5, customAudio.durationSec);
+      const start = Math.min(seg.startSec, customAudio.durationSec);
+      const end = Math.min(seg.endSec, customAudio.durationSec);
+      const span = end - start;
+      return span >= 0.2 ? Math.max(1.5, span) : null;
+    },
+    [perSlideAudio, customAudio, segments, options.scope]
+  );
+
   const previewSlideDurationSec = useMemo(() => {
+    if (options.audioSource === 'custom') {
+      const customDur = getCustomSlideDurationSec(previewSlide);
+      if (customDur) return customDur;
+    }
     const cachedDur = cacheStatus.durations[previewSlide.id];
     if (cachedDur && cachedDur > 1) return cachedDur;
     const seg = segments[previewSlide.segmentIndex];
     return seg ? Math.max(6, seg.endSec - seg.startSec) : 14;
-  }, [previewSlide, segments, cacheStatus.durations]);
+  }, [
+    options.audioSource,
+    getCustomSlideDurationSec,
+    previewSlide,
+    segments,
+    cacheStatus.durations,
+  ]);
 
   const estimatedDurationSec = useMemo(() => {
     return selectedSlides.reduce((sum, slide) => {
+      const customDur =
+        options.audioSource === 'custom'
+          ? getCustomSlideDurationSec(slide)
+          : null;
       const cachedDur = cacheStatus.durations[slide.id];
       const seg = segments[slide.segmentIndex];
-      const dur = cachedDur || (seg ? Math.max(3, seg.endSec - seg.startSec) : 12);
+      const dur =
+        customDur ??
+        (cachedDur || (seg ? Math.max(3, seg.endSec - seg.startSec) : 12));
       return sum + dur + SLIDE_GAP_SEC;
     }, 0);
-  }, [selectedSlides, segments, cacheStatus.durations]);
+  }, [
+    selectedSlides,
+    options.audioSource,
+    getCustomSlideDurationSec,
+    segments,
+    cacheStatus.durations,
+  ]);
 
   const canvasDims =
     options.resolution === '1080p'
@@ -317,6 +416,68 @@ export function VideoStudioView({
     setIsPreviewPlaying(false);
   };
 
+  const handleUploadPerSlideAudio = async (slideId: string, file: File) => {
+    setPerSlideError(null);
+    if (file.size > 100 * 1024 * 1024) {
+      setPerSlideError('Файл для слайда слишком большой (максимум 100 МБ).');
+      return;
+    }
+    setPerSlideLoading(true);
+    let tempUrl: string | null = null;
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const audioCtx = new AudioContext();
+      let decoded: AudioBuffer;
+      try {
+        decoded = await audioCtx.decodeAudioData(arrayBuf.slice(0));
+      } finally {
+        await audioCtx.close().catch(() => {});
+      }
+      const channels: Float32Array[] = [];
+      for (let c = 0; c < decoded.numberOfChannels; c++) {
+        channels.push(decoded.getChannelData(c));
+      }
+      const monoSamples = mixChannelsToMono(channels);
+      tempUrl = URL.createObjectURL(file);
+
+      setPerSlideAudio((prev) => {
+        if (prev[slideId]) URL.revokeObjectURL(prev[slideId].objectUrl);
+        return {
+          ...prev,
+          [slideId]: {
+            fileName: file.name,
+            objectUrl: tempUrl!,
+            durationSec: decoded.duration,
+            sampleRate: decoded.sampleRate,
+            monoSamples,
+          },
+        };
+      });
+      setOptions((prev) => ({
+        ...prev,
+        audioSource: 'custom',
+        useVoiceover: true,
+      }));
+    } catch {
+      if (tempUrl) URL.revokeObjectURL(tempUrl);
+      setPerSlideError(
+        'Не удалось декодировать аудиофайл слайда. Поддерживаются MP3, WAV, M4A, OGG, WebM.'
+      );
+    } finally {
+      setPerSlideLoading(false);
+    }
+  };
+
+  const handleClearPerSlideAudio = (slideId: string) => {
+    setPerSlideAudio((prev) => {
+      const existing = prev[slideId];
+      if (existing) URL.revokeObjectURL(existing.objectUrl);
+      const next = { ...prev };
+      delete next[slideId];
+      return next;
+    });
+  };
+
   const handleAuditionVoice = async () => {
     if (auditionState === 'playing') {
       auditionAudioRef.current?.pause();
@@ -325,8 +486,65 @@ export function VideoStudioView({
     }
 
     setAuditionError(null);
-    setAuditionState('loading');
     const slide = previewSlide;
+
+    // In custom audio mode, audition the loaded clip or sliced segment directly
+    if (options.audioSource === 'custom') {
+      const override = perSlideAudio[slide.id];
+      let audioSrc: string | null = null;
+      let revokeAfter = false;
+
+      if (override) {
+        audioSrc = override.objectUrl;
+      } else if (customAudio) {
+        const seg = segments[slide.segmentIndex];
+        const useWhole =
+          options.scope === 'current' &&
+          customAudio.durationSec < (seg?.startSec ?? 0) + 1;
+        const startSec = useWhole ? 0 : (seg?.startSec ?? 0);
+        const endSec = useWhole
+          ? customAudio.durationSec
+          : Math.min(customAudio.durationSec, seg?.endSec ?? customAudio.durationSec);
+        const { wavBytes, durationSec } = sliceMonoPcmToWav(
+          customAudio.monoSamples,
+          customAudio.sampleRate,
+          startSec,
+          endSec
+        );
+        if (durationSec < 0.15) {
+          setAuditionError(
+            'Загруженный аудиофайл короче таймкода этого слайда.'
+          );
+          return;
+        }
+        const copy = new Uint8Array(wavBytes.byteLength);
+        copy.set(wavBytes);
+        audioSrc = URL.createObjectURL(
+          new Blob([copy.buffer], { type: 'audio/wav' })
+        );
+        revokeAfter = true;
+      } else {
+        setAuditionError('Сначала загрузите готовый аудиофайл.');
+        return;
+      }
+
+      const audio = new Audio(audioSrc);
+      auditionAudioRef.current = audio;
+      audio.onended = () => {
+        setAuditionState('idle');
+        if (revokeAfter && audioSrc) URL.revokeObjectURL(audioSrc);
+      };
+      audio.onerror = () => {
+        setAuditionState('idle');
+        if (revokeAfter && audioSrc) URL.revokeObjectURL(audioSrc);
+        setAuditionError('Браузер не смог воспроизвести фрагмент аудио.');
+      };
+      setAuditionState('playing');
+      await audio.play();
+      return;
+    }
+
+    setAuditionState('loading');
     const seg = segments[slide.segmentIndex];
     const text =
       seg?.fullText ||
@@ -475,7 +693,89 @@ export function VideoStudioView({
         wavBytes: Uint8Array | null;
       }> = [];
 
-      if (options.useVoiceover) {
+      if (options.audioSource === 'custom') {
+        const hasAnyCustom =
+          Boolean(customAudio) ||
+          selectedSlides.some((s) => Boolean(perSlideAudio[s.id]));
+        if (!hasAnyCustom) {
+          throw new Error(
+            'Сначала загрузите готовый аудиофайл (.mp3, .wav, .m4a) в блоке «2. Источник озвучки».'
+          );
+        }
+
+        setJobPhase('synthesizing');
+        for (let i = 0; i < selectedSlides.length; i++) {
+          if (cancelRenderFlagRef.current) return;
+          const slide = selectedSlides[i];
+          const seg = segments[slide.segmentIndex];
+
+          setJobMessage(
+            `Нарезка готового аудио: слайд ${i + 1} из ${selectedSlides.length} — «${slide.title}»`
+          );
+          setJobProgressPct(
+            Math.round(((i + 1) / selectedSlides.length) * 45)
+          );
+
+          const slideOverride = perSlideAudio[slide.id];
+          if (slideOverride) {
+            const wavBytes = encodeFloat32MonoToWav(
+              slideOverride.monoSamples,
+              slideOverride.sampleRate
+            );
+            slideItems.push({
+              slide,
+              durationSec: Math.max(1.5, slideOverride.durationSec),
+              cues: seg?.cues ?? [],
+              wavBytes,
+            });
+          } else if (customAudio) {
+            const useWholeClip =
+              options.scope === 'current' &&
+              customAudio.durationSec < (seg?.startSec ?? 0) + 1;
+            const startSec = useWholeClip ? 0 : (seg?.startSec ?? 0);
+            const endSec = useWholeClip
+              ? customAudio.durationSec
+              : Math.min(
+                  customAudio.durationSec,
+                  seg?.endSec ?? customAudio.durationSec
+                );
+            const { wavBytes, durationSec } = sliceMonoPcmToWav(
+              customAudio.monoSamples,
+              customAudio.sampleRate,
+              startSec,
+              endSec
+            );
+            if (durationSec >= 0.2) {
+              slideItems.push({
+                slide,
+                durationSec: Math.max(1.5, durationSec),
+                cues: seg?.cues ?? [],
+                wavBytes,
+              });
+            } else {
+              const fallbackDur = seg
+                ? Math.max(3, Math.min(4.5, seg.endSec - seg.startSec))
+                : 3.5;
+              slideItems.push({
+                slide,
+                durationSec: fallbackDur,
+                cues: seg?.cues ?? [],
+                wavBytes: null,
+              });
+            }
+          } else {
+            const fallbackDur = seg
+              ? Math.max(3, Math.min(4.5, seg.endSec - seg.startSec))
+              : 3.5;
+            slideItems.push({
+              slide,
+              durationSec: fallbackDur,
+              cues: seg?.cues ?? [],
+              wavBytes: null,
+            });
+          }
+        }
+      } else if (options.audioSource === 'tts') {
         setJobPhase('synthesizing');
         for (let i = 0; i < selectedSlides.length; i++) {
           if (cancelRenderFlagRef.current) return;
@@ -998,7 +1298,7 @@ export function VideoStudioView({
                   data-testid="generate-video-btn"
                   className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--nb-btn-bg)] px-5 text-sm font-semibold text-white transition-opacity hover:opacity-90 whitespace-nowrap"
                 >
-                  {options.useVoiceover ? (
+                  {options.audioSource !== 'none' ? (
                     <>
                       <Film className="h-4 w-4" aria-hidden="true" />
                       <span>
@@ -1024,11 +1324,17 @@ export function VideoStudioView({
                 </button>
               )}
 
-              {options.useVoiceover && (
+              {options.audioSource !== 'none' && (
                 <button
                   type="button"
                   onClick={handleAuditionVoice}
-                  disabled={isBusy || auditionState === 'loading'}
+                  disabled={
+                    isBusy ||
+                    auditionState === 'loading' ||
+                    (options.audioSource === 'custom' &&
+                      !customAudio &&
+                      !perSlideAudio[previewSlide.id])
+                  }
                   className="inline-flex h-11 items-center justify-center gap-2 rounded-xl border border-[var(--nb-line)] bg-[var(--nb-bg)] px-4 text-xs font-semibold text-[var(--nb-ink)] transition-colors hover:border-[var(--nb-blue)] hover:text-[var(--nb-blue)] disabled:opacity-50 whitespace-nowrap"
                 >
                   {auditionState === 'loading' ? (
@@ -1044,7 +1350,11 @@ export function VideoStudioView({
                   ) : (
                     <>
                       <Volume2 className="h-4 w-4" aria-hidden="true" />
-                      <span>Прослушать голос</span>
+                      <span>
+                        {options.audioSource === 'custom'
+                          ? 'Прослушать слайд'
+                          : 'Прослушать голос'}
+                      </span>
                     </>
                   )}
                 </button>
@@ -1236,30 +1546,194 @@ export function VideoStudioView({
 
           <hr className="border-[var(--nb-line)]" />
 
-          {/* 2. Human Voice + Persistent Disk Queue */}
+          {/* 2. Audio Source: Gemini TTS / Ready-Made Audio / Silent */}
           <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <h2 className="font-['Golos_Text',sans-serif] text-sm font-semibold text-[var(--nb-ink)]">
-                2. Озвучка и кэш на диске
-              </h2>
-              <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-[var(--nb-ink)]">
-                <input
-                  type="checkbox"
-                  checked={options.useVoiceover}
+            <h2 className="font-['Golos_Text',sans-serif] text-sm font-semibold text-[var(--nb-ink)]">
+              2. Источник озвучки
+            </h2>
+
+            <div className="grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'tts', label: 'Синтез Gemini' },
+                  { id: 'custom', label: 'Готовое аудио' },
+                  { id: 'none', label: 'Без звука' },
+                ] as Array<{ id: AudioSourceMode; label: string }>
+              ).map((mode) => (
+                <button
+                  key={mode.id}
+                  type="button"
                   disabled={isBusy}
-                  onChange={(e) =>
+                  data-testid={`audio-source-${mode.id}`}
+                  onClick={() =>
                     setOptions((prev) => ({
                       ...prev,
-                      useVoiceover: e.target.checked,
+                      audioSource: mode.id,
+                      useVoiceover: mode.id !== 'none',
                     }))
                   }
-                  className="h-4 w-4 accent-[var(--nb-blue)]"
-                />
-                <span>Включить озвучку</span>
-              </label>
+                  className={`h-9 rounded-lg border px-2 text-xs font-medium transition-colors whitespace-nowrap ${
+                    options.audioSource === mode.id
+                      ? 'border-[var(--nb-blue)] bg-[var(--nb-blue-soft)] text-[var(--nb-blue)]'
+                      : 'border-[var(--nb-line)] bg-[var(--nb-bg)] text-[var(--nb-ink)] hover:border-[var(--nb-blue)]'
+                  }`}
+                >
+                  {mode.label}
+                </button>
+              ))}
             </div>
 
-            {options.useVoiceover && (
+            {options.audioSource === 'custom' && (
+              <div className="space-y-3 rounded-xl border border-[var(--nb-line)] bg-[var(--nb-bg)] p-3.5">
+                <input
+                  ref={fullAudioInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm"
+                  className="hidden"
+                  data-testid="studio-custom-audio-input"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) onUploadCustomAudio(file);
+                    e.target.value = '';
+                  }}
+                />
+                <input
+                  ref={slideAudioInputRef}
+                  type="file"
+                  accept="audio/*,.mp3,.wav,.m4a,.ogg,.webm"
+                  className="hidden"
+                  data-testid="studio-slide-audio-input"
+                  onChange={(e) => {
+                    const file = e.target.files?.[0];
+                    if (file) handleUploadPerSlideAudio(previewSlide.id, file);
+                    e.target.value = '';
+                  }}
+                />
+
+                {customAudio ? (
+                  <div className="space-y-2.5" data-testid="studio-loaded-audio-card">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <FileAudio
+                          className="h-4 w-4 shrink-0 text-[var(--nb-green)]"
+                          aria-hidden="true"
+                        />
+                        <div className="min-w-0">
+                          <p
+                            className="truncate text-xs font-semibold text-[var(--nb-ink)]"
+                            title={customAudio.fileName}
+                          >
+                            {customAudio.fileName}
+                          </p>
+                          <p className="font-mono text-[11px] text-[var(--nb-muted)] tabular-nums">
+                            Длительность: {formatTimecode(customAudio.durationSec)} ·{' '}
+                            {Math.round(customAudio.sampleRate / 1000)} кГц
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={isBusy}
+                        onClick={onClearCustomAudio}
+                        aria-label="Удалить аудиофайл"
+                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-[var(--nb-line)] text-[var(--nb-muted)] hover:border-[var(--nb-red)] hover:text-[var(--nb-red)]"
+                      >
+                        <X className="h-3.5 w-3.5" aria-hidden="true" />
+                      </button>
+                    </div>
+
+                    <audio
+                      src={customAudio.objectUrl}
+                      controls
+                      className="h-8 w-full"
+                    />
+
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-[var(--nb-muted)]">
+                        Автонарезка по таймкодам SRT для всех 48 слайдов.
+                      </span>
+                      <button
+                        type="button"
+                        disabled={isBusy || customAudioLoading}
+                        onClick={() => fullAudioInputRef.current?.click()}
+                        className="shrink-0 text-[11px] font-medium text-[var(--nb-blue)] hover:underline"
+                      >
+                        Заменить
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2 text-center">
+                    <button
+                      type="button"
+                      disabled={isBusy || customAudioLoading}
+                      onClick={() => fullAudioInputRef.current?.click()}
+                      data-testid="studio-upload-audio-btn"
+                      className="inline-flex h-10 w-full items-center justify-center gap-2 rounded-lg border border-dashed border-[var(--nb-blue)] bg-[var(--nb-blue-soft)] px-3 text-xs font-semibold text-[var(--nb-blue)] transition-opacity hover:opacity-90 disabled:opacity-50"
+                    >
+                      {customAudioLoading ? (
+                        <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                      ) : (
+                        <Upload className="h-4 w-4" aria-hidden="true" />
+                      )}
+                      <span>
+                        {customAudioLoading
+                          ? 'Декодирование аудио…'
+                          : 'Загрузить аудиофайл (.mp3, .wav, .m4a)'}
+                      </span>
+                    </button>
+                    <p className="text-[11px] leading-relaxed text-[var(--nb-muted)]">
+                      Загрузите готовую озвучку всего курса (автоматически нарежется по
+                      SRT) или отдельный клип для выбранного слайда. Без лимитов API.
+                    </p>
+                  </div>
+                )}
+
+                {/* Optional per-slide audio override when working with 1 slide */}
+                {options.scope === 'current' && (
+                  <div className="border-t border-[var(--nb-line)] pt-2.5">
+                    {perSlideAudio[previewSlide.id] ? (
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="truncate text-[var(--nb-green)] font-medium">
+                          Для этого слайда: {perSlideAudio[previewSlide.id].fileName} (
+                          {formatTimecode(perSlideAudio[previewSlide.id].durationSec)})
+                        </span>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleClearPerSlideAudio(previewSlide.id)}
+                          className="shrink-0 text-[11px] text-[var(--nb-red)] hover:underline"
+                        >
+                          Сбросить
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={isBusy || perSlideLoading}
+                        onClick={() => slideAudioInputRef.current?.click()}
+                        className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-[var(--nb-line)] bg-[var(--nb-surface)] px-2.5 text-[11px] font-medium text-[var(--nb-ink)] hover:border-[var(--nb-blue)] hover:text-[var(--nb-blue)] disabled:opacity-50"
+                      >
+                        <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>
+                          {perSlideLoading
+                            ? 'Загрузка…'
+                            : 'Или загрузить аудио только для этого слайда'}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                )}
+
+                {(customAudioError || perSlideError) && (
+                  <p role="alert" className="text-xs text-[var(--nb-red)]">
+                    {perSlideError || customAudioError}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {options.audioSource === 'tts' && (
               <div className="space-y-3">
                 <label className="block space-y-1">
                   <span className="text-xs text-[var(--nb-muted)]">

@@ -216,8 +216,9 @@ async function generateSpeechWithBackoff(params: {
   voiceName: string;
   style: string;
   signal?: AbortSignal;
-}): Promise<{ audioBase64: string; retries: number }> {
+}): Promise<{ audioBase64: string; retries: number; usedModel: string }> {
   let lastError: unknown;
+  let activeModel = params.model;
   const maxAttempts = 12;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -227,7 +228,7 @@ async function generateSpeechWithBackoff(params: {
 
     try {
       const response = await ttsAi.models.generateContent({
-        model: params.model,
+        model: activeModel,
         contents: [
           {
             role: 'user',
@@ -258,7 +259,7 @@ async function generateSpeechWithBackoff(params: {
       if (!base64Audio) {
         throw new Error('Модель синтеза речи не вернула аудиоданные.');
       }
-      return { audioBase64: base64Audio, retries: attempt };
+      return { audioBase64: base64Audio, retries: attempt, usedModel: activeModel };
     } catch (err) {
       lastError = err;
       const rawMessage = err instanceof Error ? err.message : '';
@@ -266,6 +267,24 @@ async function generateSpeechWithBackoff(params: {
         typeof err === 'object' && err !== null && 'status' in err
           ? Number((err as { status?: number }).status)
           : 0;
+      const isDailyFreeQuota =
+        status === 429 &&
+        (rawMessage.includes('free_tier_requests') ||
+          rawMessage.includes('GenerateRequestsPerDay'));
+
+      // If flagship TTS hits its daily free-tier quota (e.g. 10/day), switch immediately to flash-lite-tts
+      if (isDailyFreeQuota && activeModel === 'gemini-3.8-flash-tts') {
+        console.warn(
+          '[TTS] Daily free-tier quota reached for gemini-3.8-flash-tts; falling back to gemini-3.8-flash-lite-tts.'
+        );
+        activeModel = 'gemini-3.8-flash-lite-tts';
+        continue;
+      }
+
+      if (isDailyFreeQuota) {
+        throw err;
+      }
+
       const isRateLimit =
         status === 429 || rawMessage.includes('RESOURCE_EXHAUSTED');
       const isTransient = status >= 500 || status === 0;
@@ -423,7 +442,7 @@ async function startServer(): Promise<void> {
 
   app.post('/api/tts', async (req, res) => {
     const abortCtrl = new AbortController();
-    req.on('close', () => {
+    res.on('close', () => {
       if (!res.writableEnded) {
         abortCtrl.abort();
       }

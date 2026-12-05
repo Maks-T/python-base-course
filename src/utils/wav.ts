@@ -171,8 +171,65 @@ export function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
+/**
+ * Downmixes multi-channel Float32 PCM arrays into a single mono Float32Array.
+ */
+export function mixChannelsToMono(channels: Float32Array[]): Float32Array {
+  if (channels.length === 0) return new Float32Array(0);
+  if (channels.length === 1) return new Float32Array(channels[0]);
+  const len = channels[0].length;
+  const mono = new Float32Array(len);
+  const scale = 1 / channels.length;
+  for (let i = 0; i < len; i++) {
+    let sum = 0;
+    for (let c = 0; c < channels.length; c++) {
+      sum += channels[c][i] ?? 0;
+    }
+    mono[i] = sum * scale;
+  }
+  return mono;
+}
+
+/**
+ * Encodes normalized mono Float32 samples (-1..1) into a standard 16-bit PCM RIFF/WAVE buffer.
+ */
+export function encodeFloat32MonoToWav(
+  samples: Float32Array,
+  sampleRate: number
+): Uint8Array {
+  const pcmBytes = new Uint8Array(samples.length * 2);
+  const view = new DataView(pcmBytes.buffer);
+  for (let i = 0; i < samples.length; i++) {
+    const clamped = Math.max(-1, Math.min(1, samples[i]));
+    const int16 = clamped < 0 ? Math.round(clamped * 0x8000) : Math.round(clamped * 0x7fff);
+    view.setInt16(i * 2, int16, true);
+  }
+  return buildWavFromPcm(pcmBytes, Math.round(sampleRate), 1, 16);
+}
+
+/**
+ * Slices a mono Float32 PCM buffer from [startSec, endSec] into a standalone 16-bit WAV buffer.
+ */
+export function sliceMonoPcmToWav(
+  monoSamples: Float32Array,
+  sampleRate: number,
+  startSec: number,
+  endSec: number
+): { wavBytes: Uint8Array; durationSec: number } {
+  const safeRate = Math.max(8000, Math.round(sampleRate));
+  const startIdx = Math.max(0, Math.min(monoSamples.length, Math.floor(startSec * safeRate)));
+  const endIdx = Math.max(startIdx, Math.min(monoSamples.length, Math.ceil(endSec * safeRate)));
+  const slice = monoSamples.subarray(startIdx, endIdx);
+  const wavBytes = encodeFloat32MonoToWav(slice, safeRate);
+  return {
+    wavBytes,
+    durationSec: slice.length / safeRate,
+  };
+}
+
 function writeAscii(target: Uint8Array, offset: number, str: string): void {
   for (let i = 0; i < str.length; i++) {
     target[offset + i] = str.charCodeAt(i);
   }
 }
+
