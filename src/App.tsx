@@ -1,0 +1,446 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { COURSE_SLIDES, COURSE_TOPICS } from './data/courseData';
+import { Header, type AppView } from './components/Header';
+import { OverviewView } from './components/OverviewView';
+import { PlayerView } from './components/PlayerView';
+import { RobotLabView } from './components/RobotLabView';
+import { SubtitlesView } from './components/SubtitlesView';
+import { VideoStudioView } from './components/VideoStudioView';
+import {
+  findActiveCue,
+  findSegmentIndexAtTime,
+  groupCuesIntoSegments,
+  parseSrt,
+} from './utils/srt';
+import { fetchTtsStatus, synthesizeSlideSpeech } from './utils/ttsClient';
+import type { SlideSegment, SubtitleCue, VoiceName } from './types/course';
+
+const SRT_ASSET_URL = '/assets/aistudio/Python_kurs_subtitry_9b6dba23.srt';
+
+function readStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+export default function App() {
+  const initialView: AppView = useMemo(() => {
+    const params = new URLSearchParams(window.location.search);
+    if (params.get('view') === 'studio') return 'studio';
+    if (params.get('autostart') === '1') return 'player';
+    return 'overview';
+  }, []);
+
+  const [activeView, setActiveView] = useState<AppView>(initialView);
+  const [theme, setTheme] = useState<'light' | 'dark'>(() =>
+    readStorage<'light' | 'dark'>('py1-theme', 'light')
+  );
+  const [completedTopics, setCompletedTopics] = useState<Record<string, boolean>>(() =>
+    readStorage<Record<string, boolean>>('py1-done-v2', {})
+  );
+
+  // Subtitles state loaded directly from the attached SRT asset
+  const [cues, setCues] = useState<SubtitleCue[]>([]);
+  const [segments, setSegments] = useState<SlideSegment[]>([]);
+  const [srtError, setSrtError] = useState<string | null>(null);
+
+  // Playback state
+  const [currentTimeSec, setCurrentTimeSec] = useState(0.5);
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [showCaptions, setShowCaptions] = useState(true);
+
+  // Human-like TTS playback in PlayerView
+  const [ttsConfigured, setTtsConfigured] = useState<boolean | null>(null);
+  const [humanVoiceEnabled, setHumanVoiceEnabled] = useState(false);
+  const [voiceName, setVoiceName] = useState<VoiceName>('Charon');
+  const [voiceLoading, setVoiceLoading] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const audioElRef = useRef<HTMLAudioElement | null>(null);
+  const voiceAbortRef = useRef<AbortController | null>(null);
+
+  // Apply theme to <html>
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', theme === 'dark');
+    try {
+      localStorage.setItem('py1-theme', JSON.stringify(theme));
+    } catch {
+      // ignore storage quota errors
+    }
+  }, [theme]);
+
+  // Persist completed topics
+  useEffect(() => {
+    try {
+      localStorage.setItem('py1-done-v2', JSON.stringify(completedTopics));
+    } catch {
+      // ignore
+    }
+  }, [completedTopics]);
+
+  // Load SRT file and check TTS status on mount
+  useEffect(() => {
+    let cancelled = false;
+    fetch(SRT_ASSET_URL)
+      .then((res) => {
+        if (!res.ok) throw new Error('Не удалось загрузить файл субтитров.');
+        return res.text();
+      })
+      .then((raw) => {
+        if (cancelled) return;
+        const parsedCues = parseSrt(raw);
+        const parsedSegments = groupCuesIntoSegments(parsedCues);
+        setCues(parsedCues);
+        setSegments(parsedSegments);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setSrtError(
+          err instanceof Error ? err.message : 'Ошибка загрузки субтитров.'
+        );
+      });
+
+    fetchTtsStatus().then((st) => {
+      if (!cancelled) setTtsConfigured(st.configured);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const totalDurationSec = useMemo(
+    () => (cues.length > 0 ? cues[cues.length - 1].endSec : 892),
+    [cues]
+  );
+
+  const activeSlideIndex = useMemo(() => {
+    const idx = findSegmentIndexAtTime(segments, currentTimeSec);
+    return Math.max(0, Math.min(COURSE_SLIDES.length - 1, idx));
+  }, [segments, currentTimeSec]);
+
+  const activeCue = useMemo(
+    () => findActiveCue(cues, currentTimeSec),
+    [cues, currentTimeSec]
+  );
+
+  // Mark topic complete when reaching its last slide
+  useEffect(() => {
+    const slide = COURSE_SLIDES[activeSlideIndex];
+    if (!slide || slide.topicNumber < 1 || slide.topicNumber > 10) return;
+    if (
+      slide.slideIndexInTopic === slide.totalSlidesInTopic &&
+      !completedTopics[slide.topicId]
+    ) {
+      setCompletedTopics((prev) => ({ ...prev, [slide.topicId]: true }));
+    }
+  }, [activeSlideIndex, completedTopics]);
+
+  // Timer-based synchronized playback when human voice is OFF
+  useEffect(() => {
+    if (!isPlaying || humanVoiceEnabled) return;
+    let lastTs = performance.now();
+    let rafId = 0;
+
+    const tick = (now: number) => {
+      const dtSec = ((now - lastTs) / 1000) * playbackRate;
+      lastTs = now;
+      setCurrentTimeSec((prev) => {
+        const next = prev + dtSec;
+        if (next >= totalDurationSec) {
+          setIsPlaying(false);
+          return totalDurationSec;
+        }
+        return next;
+      });
+      rafId = window.requestAnimationFrame(tick);
+    };
+
+    rafId = window.requestAnimationFrame(tick);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [isPlaying, humanVoiceEnabled, playbackRate, totalDurationSec]);
+
+  // Real human-like Gemini 3.8 TTS audio playback synced to slide & subtitles when humanVoiceEnabled is ON
+  useEffect(() => {
+    voiceAbortRef.current?.abort();
+    if (audioElRef.current) {
+      audioElRef.current.pause();
+      audioElRef.current = null;
+    }
+
+    if (!isPlaying || !humanVoiceEnabled || activeView !== 'player') {
+      setVoiceLoading(false);
+      return;
+    }
+
+    const slide = COURSE_SLIDES[activeSlideIndex];
+    const seg = segments[activeSlideIndex];
+    if (!slide || !seg) return;
+
+    const controller = new AbortController();
+    voiceAbortRef.current = controller;
+    let cancelled = false;
+    let rafId = 0;
+
+    const startSlideAudio = async () => {
+      setVoiceError(null);
+      setVoiceLoading(true);
+      try {
+        const clip = await synthesizeSlideSpeech({
+          slideId: slide.id,
+          text: seg.fullText,
+          voiceName,
+          styleId: 'educator',
+          model: 'gemini-3.8-flash-tts',
+          includeNaturalBreaths: true,
+          signal: controller.signal,
+        });
+
+        if (cancelled) return;
+        setVoiceLoading(false);
+
+        // Prefetch the next slide in the background for seamless transitions
+        const nextSlide = COURSE_SLIDES[activeSlideIndex + 1];
+        const nextSeg = segments[activeSlideIndex + 1];
+        if (nextSlide && nextSeg) {
+          synthesizeSlideSpeech({
+            slideId: nextSlide.id,
+            text: nextSeg.fullText,
+            voiceName,
+            styleId: 'educator',
+            model: 'gemini-3.8-flash-tts',
+            includeNaturalBreaths: true,
+          }).catch(() => {});
+        }
+
+        const audio = new Audio(`data:audio/wav;base64,${clip.audioBase64}`);
+        audio.playbackRate = playbackRate;
+        audioElRef.current = audio;
+
+        const segSpan = Math.max(0.2, seg.endSec - seg.startSec);
+
+        const syncSubtitles = () => {
+          if (cancelled || audio.paused) return;
+          const dur =
+            Number.isFinite(audio.duration) && audio.duration > 0
+              ? audio.duration
+              : clip.durationSec;
+          const ratio = Math.max(0, Math.min(1, audio.currentTime / dur));
+          setCurrentTimeSec(seg.startSec + ratio * segSpan);
+          rafId = window.requestAnimationFrame(syncSubtitles);
+        };
+
+        audio.onended = () => {
+          if (cancelled) return;
+          if (activeSlideIndex < COURSE_SLIDES.length - 1) {
+            const nextStart = segments[activeSlideIndex + 1]?.startSec;
+            if (typeof nextStart === 'number') {
+              setCurrentTimeSec(nextStart + 0.05);
+            }
+          } else {
+            setIsPlaying(false);
+          }
+        };
+
+        await audio.play();
+        rafId = window.requestAnimationFrame(syncSubtitles);
+      } catch (err) {
+        if (cancelled) return;
+        setVoiceLoading(false);
+        setHumanVoiceEnabled(false);
+        setIsPlaying(false);
+        setVoiceError(
+          err instanceof Error
+            ? err.message
+            : 'Не удалось озвучить слайд живым голосом.'
+        );
+      }
+    };
+
+    startSlideAudio();
+
+    return () => {
+      cancelled = true;
+      controller.abort();
+      window.cancelAnimationFrame(rafId);
+      if (audioElRef.current) {
+        audioElRef.current.pause();
+        audioElRef.current = null;
+      }
+    };
+  }, [
+    isPlaying,
+    humanVoiceEnabled,
+    activeSlideIndex,
+    activeView,
+    voiceName,
+    segments,
+    playbackRate,
+  ]);
+
+  const handleSelectSlide = useCallback(
+    (slideIndex: number) => {
+      const clamped = Math.max(0, Math.min(COURSE_SLIDES.length - 1, slideIndex));
+      const seg = segments[clamped];
+      if (seg) {
+        setCurrentTimeSec(seg.startSec + 0.05);
+      }
+    },
+    [segments]
+  );
+
+  // Keyboard shortcuts in Player view
+  useEffect(() => {
+    if (activeView !== 'player') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        handleSelectSlide(activeSlideIndex + 1);
+      } else if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        handleSelectSlide(activeSlideIndex - 1);
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setIsPlaying((prev) => !prev);
+      } else if (e.key.toLowerCase() === 'c') {
+        setShowCaptions((prev) => !prev);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [activeView, activeSlideIndex, handleSelectSlide]);
+
+  const handleNavigate = (view: AppView) => {
+    if (view !== 'player') {
+      setIsPlaying(false);
+    }
+    setActiveView(view);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleStartPlayback = (slideIndex = 0) => {
+    handleSelectSlide(slideIndex);
+    setActiveView('player');
+    setIsPlaying(true);
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleOpenTopic = (topicId: string) => {
+    const topic = COURSE_TOPICS.find((t) => t.id === topicId);
+    if (!topic) return;
+    const slideIdx = COURSE_SLIDES.findIndex((s) => s.id === topic.slideIds[0]);
+    if (slideIdx >= 0) {
+      handleSelectSlide(slideIdx);
+    }
+    setIsPlaying(false);
+    setActiveView('player');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleJumpToMoment = (timeSec: number) => {
+    setCurrentTimeSec(timeSec);
+    setActiveView('player');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  const handleOpenSlideById = (slideId: string) => {
+    const idx = COURSE_SLIDES.findIndex((s) => s.id === slideId);
+    if (idx >= 0) handleSelectSlide(idx);
+    setActiveView('player');
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  };
+
+  return (
+    <div className="min-h-screen bg-[var(--nb-bg)] text-[var(--nb-ink)]">
+      <Header activeView={activeView} onNavigate={handleNavigate} />
+
+      {srtError && (
+        <div
+          role="alert"
+          className="mx-auto mt-4 max-w-7xl px-4 sm:px-6"
+        >
+          <div className="rounded-xl border border-[var(--nb-red-line)] bg-[var(--nb-red-soft)] px-4 py-3 text-sm text-[var(--nb-red)]">
+            {srtError}
+          </div>
+        </div>
+      )}
+
+      <main>
+        {activeView === 'overview' && (
+          <OverviewView
+            segments={segments}
+            completedTopics={completedTopics}
+            theme={theme}
+            onToggleTheme={() =>
+              setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+            }
+            onStartPlayback={handleStartPlayback}
+            onOpenTopic={handleOpenTopic}
+            onOpenStudio={() => handleNavigate('studio')}
+          />
+        )}
+
+        {activeView === 'player' && (
+          <PlayerView
+            cues={cues}
+            segments={segments}
+            currentTimeSec={currentTimeSec}
+            totalDurationSec={totalDurationSec}
+            activeSlideIndex={activeSlideIndex}
+            activeCue={activeCue}
+            isPlaying={isPlaying}
+            playbackRate={playbackRate}
+            showCaptions={showCaptions}
+            humanVoiceEnabled={humanVoiceEnabled}
+            voiceLoading={voiceLoading}
+            voiceError={voiceError}
+            voiceName={voiceName}
+            theme={theme}
+            completedTopics={completedTopics}
+            onTogglePlay={() => setIsPlaying((p) => !p)}
+            onSeek={(t) => setCurrentTimeSec(t)}
+            onSelectSlide={handleSelectSlide}
+            onSetPlaybackRate={setPlaybackRate}
+            onToggleCaptions={() => setShowCaptions((c) => !c)}
+            onToggleHumanVoice={() => {
+              setVoiceError(null);
+              setHumanVoiceEnabled((v) => !v);
+            }}
+            onChangeVoiceName={setVoiceName}
+            onToggleTheme={() =>
+              setTheme((t) => (t === 'dark' ? 'light' : 'dark'))
+            }
+            onOpenStudioForCurrent={() => handleNavigate('studio')}
+          />
+        )}
+
+        {activeView === 'studio' && (
+          <VideoStudioView
+            segments={segments}
+            currentSlideIndex={activeSlideIndex}
+            defaultTheme={theme}
+            ttsConfigured={ttsConfigured}
+            voiceName={voiceName}
+            onChangeVoiceName={setVoiceName}
+          />
+        )}
+
+        {activeView === 'subtitles' && (
+          <SubtitlesView
+            segments={segments}
+            onJumpToMoment={handleJumpToMoment}
+          />
+        )}
+
+        {activeView === 'robot' && (
+          <RobotLabView onOpenSlideById={handleOpenSlideById} />
+        )}
+      </main>
+    </div>
+  );
+}

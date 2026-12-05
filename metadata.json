@@ -1,0 +1,6 @@
+{
+  "name": "Курс Python, уровень 1",
+  "description": "Интерактивный курс «Python, уровень 1» с синхронизацией по субтитрам: 10 разделов, 46 слайдов, сравнения с JS и PHP, подсказки для новичков и песочница Робота.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

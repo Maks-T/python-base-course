@@ -1,0 +1,702 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Курс Python: уровень 1</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Unbounded:wght@600&family=Golos+Text:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE everyday learning: short, exact, friendly; for a programmer who teaches a schoolkid
+   IDEA a squared school notebook (тетрадь в клетку) whose pages are flipped like cards
+   PICTURE the Robot field on the contents page; inside, each slide is one notebook page
+   COLOUR white paper, ink #13203a, notebook-blue grid, red margin #d7263d, Python-blue #2457c5
+   TYPE Unbounded for titles, Golos Text for text, JetBrains Mono for code
+   LAYOUT contents: title + field, then topic cards; topic: top bar, swipeable slides, fixed bottom nav */
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0f1626);--ink:light-dark(#13203a,#e6ebf5);--mute:light-dark(#55617a,#9aa6bf);--grid:light-dark(#dbe6f7,#1f2b45);--red:light-dark(#d7263d,#ff6b7c);--blue:light-dark(#2457c5,#7aa5ff);--card:light-dark(#f2f6fc,#162036);--code:light-dark(#eef2f9,#0b1120);--line:light-dark(#d6dde9,#2a3654);--ok:light-dark(#1d7a4a,#5fd39a);--redbg:light-dark(#fdecee,#2a1720)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+html,body{margin:0}
+body{background:var(--bg);color:var(--ink);font:16.5px/1.55 "Golos Text",system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:Unbounded,"Golos Text",sans-serif;font-weight:600;letter-spacing:-.02em;line-height:1.1;margin:0;text-wrap:balance}
+h1{font-size:clamp(30px,6vw,48px)}
+h2{font-size:clamp(22px,4.6vw,30px);margin-bottom:14px}
+h3{font-size:17px;margin:16px 0 6px;font-family:"Golos Text",sans-serif;letter-spacing:0}
+p{margin:0 0 12px}
+ul{margin:0 0 12px;padding-left:20px}
+li{margin-bottom:5px}
+code{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:.9em;background:var(--code);padding:1px 5px;border-radius:4px;overflow-wrap:anywhere}
+pre{margin:8px 0 14px;overflow-x:auto;background:var(--code);border:1px solid var(--line);border-left:4px solid var(--blue);border-radius:6px;padding:12px 14px;font:14px/1.55 "JetBrains Mono",ui-monospace,monospace}
+pre code{background:none;padding:0;font-size:inherit;overflow-wrap:normal}
+.c{color:var(--mute)}
+.paper{background-color:var(--bg);background-image:linear-gradient(var(--grid) 1px,transparent 1px),linear-gradient(90deg,var(--grid) 1px,transparent 1px);background-size:22px 22px}
+.view{display:none}
+.view.on{display:block}
+/* contents */
+.hero{border-bottom:3px solid var(--red);padding:clamp(24px,4vw,48px) max(5vw,16px)}
+.hero-in{max-width:1100px;margin:0 auto;display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:24px;align-items:center}
+.lead{font-size:17px;max-width:56ch;margin:14px 0;background:var(--bg);padding:2px 4px;display:inline-block}
+.field{background:var(--bg);border:2px solid var(--ink);border-radius:10px;padding:10px}
+.field svg{display:block;width:100%;height:auto}
+.prog{display:flex;align-items:center;gap:10px;font-size:15px;background:var(--bg);padding:4px;width:fit-content}
+.bar{width:160px;height:8px;border-radius:4px;background:var(--grid);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--ok);width:0}
+.toc{max-width:1100px;margin:0 auto;padding:28px max(5vw,16px) 48px}
+.grp{font-size:15px;color:var(--mute);margin:22px 0 10px;font-weight:600}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:12px}
+.tc{display:grid;grid-template-columns:44px minmax(0,1fr) 24px;gap:12px;align-items:center;text-decoration:none;color:var(--ink);background:var(--card);border:1px solid transparent;border-radius:12px;padding:14px;min-height:76px}
+.tc:hover,.tc:focus-visible{border-color:var(--blue);outline:none}
+.tc .n{font-family:Unbounded,sans-serif;font-size:18px;color:var(--red);width:44px;height:44px;border:2px solid var(--red);border-radius:50%;display:grid;place-items:center}
+.tc b{display:block;font-size:17px}
+.tc>span>span{display:block;font-size:14px;color:var(--mute)}
+.tc svg{width:24px;height:24px;color:var(--ok);visibility:hidden}
+.tc.done svg{visibility:visible}
+.tc.done .n{background:var(--red);color:var(--bg)}
+/* topic */
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:10px;padding:8px max(4vw,12px);background:var(--bg);border-bottom:1px solid var(--line)}
+.top h1{font-size:17px;font-family:"Golos Text",sans-serif;letter-spacing:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.btn{font:15px "Golos Text",sans-serif;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:22px;min-height:44px;padding:0 16px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.btn:hover,.btn:focus-visible{border-color:var(--blue);color:var(--blue);outline:none}
+.btn:disabled{opacity:.35;cursor:default}
+.btn.pri{background:var(--blue);color:var(--bg);border-color:var(--blue)}
+.deck{display:flex;overflow-x:auto;overflow-y:hidden;scroll-snap-type:x mandatory;scrollbar-width:none;align-items:flex-start;transition:height .2s}
+.deck::-webkit-scrollbar{display:none}
+.slide{flex:0 0 100%;scroll-snap-align:start;padding:22px max(5vw,16px) 28px}
+.slide>.in{max-width:760px;margin:0 auto}
+.num{display:block;color:var(--red);font-size:14px;font-weight:600;margin-bottom:6px}
+.cmp{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:8px;margin:8px 0 14px}
+.cmp>div{background:var(--card);border-radius:8px;padding:8px 10px}
+.cmp b{display:block;font-size:13px;color:var(--mute)}
+.cmp pre{border:0;padding:4px 0 0;margin:0;background:none;font-size:13px}
+.vs{background:var(--redbg);border-left:4px solid var(--red);border-radius:6px;padding:10px 14px;margin:10px 0 14px}
+.kid{border:2px dashed var(--ok);border-radius:8px;padding:10px 14px;margin:10px 0 14px}
+.kid b:first-child{color:var(--ok)}
+.rows{border-top:1px solid var(--line);margin:8px 0 14px}
+.rows>div{display:grid;grid-template-columns:minmax(0,10em) minmax(0,1fr);gap:12px;padding:8px 0;border-bottom:1px solid var(--line)}
+.rows>div>:first-child{font-family:"JetBrains Mono",monospace;font-size:14px}
+.rows small{display:block;color:var(--mute);font-size:13.5px}
+.cells{display:flex;gap:6px;margin:10px 0 14px;flex-wrap:wrap}
+.cell{display:flex;flex-direction:column;align-items:center;gap:4px;font:13px "JetBrains Mono",monospace;color:var(--mute)}
+.cell b{width:clamp(34px,8vw,52px);height:clamp(34px,8vw,52px);display:grid;place-items:center;border-radius:8px;background:var(--card);color:var(--ink);font-size:clamp(15px,3.4vw,20px)}
+.cell.on b{background:var(--blue);color:var(--bg)}
+.cell.stop b{background:var(--bg);border:2px dashed var(--red);color:var(--red)}
+.cell .neg{color:var(--red)}
+details{border:1px solid var(--line);border-radius:8px;padding:8px 12px;margin:6px 0 12px}
+summary{cursor:pointer;font-weight:600;min-height:28px}
+.end{background:var(--card);border-radius:12px;padding:18px;margin-top:8px}
+.end .btn{margin:6px 6px 0 0}
+.nav{position:fixed;left:0;right:0;bottom:0;z-index:6;display:flex;align-items:center;justify-content:center;gap:12px;padding:10px max(4vw,12px) calc(10px + env(safe-area-inset-bottom,0px));background:var(--bg);border-top:1px solid var(--line)}
+.count{font-size:15px;min-width:74px;text-align:center;white-space:nowrap}
+.dots{display:flex;gap:5px;flex-wrap:wrap;justify-content:center;max-width:40vw}
+.dots i{width:7px;height:7px;border-radius:50%;background:var(--line)}
+.dots i.on{background:var(--blue)}
+#topic{padding-bottom:84px}
+@media(max-width:700px){.hero-in{grid-template-columns:minmax(0,1fr)}.field{max-width:420px}.dots{display:none}}
+@media(prefers-reduced-motion:reduce){.deck{scroll-behavior:auto;transition:none}}
+</style>
+</head>
+<body>
+
+<div id="home" class="view on">
+<header class="hero paper">
+<div class="hero-in">
+<div>
+<h1>Курс Python, уровень&#160;1</h1>
+<p class="lead">10 разделов: от <code>print</code> до задач с Роботом. Внутри каждого раздела слайды, листайте их свайпом или стрелками. Красные блоки сравнивают с JS и PHP, зелёные подсказывают, как объяснить новичку.</p>
+<div class="prog"><div class="bar"><i id="pbar"></i></div><span id="ptxt">Пройдено 0 из 10</span></div>
+</div>
+<div class="field"><svg id="fieldsvg" viewBox="0 0 400 200" role="img" aria-label="Поле Робота: закрашенный ряд клеток, стена и робот у стены"></svg></div>
+</div>
+</header>
+<main class="toc" id="toc"></main>
+</div>
+
+<div id="topic" class="view">
+<div class="top"><button class="btn" id="back" type="button">← Разделы</button><h1 id="ttl"></h1></div>
+<div class="deck" id="deck"></div>
+<div class="nav"><button class="btn" id="prev" type="button" aria-label="Предыдущий слайд">←</button><span class="count" id="count"></span><span class="dots" id="dots"></span><button class="btn pri" id="next" type="button" aria-label="Следующий слайд">→</button></div>
+</div>
+
+<!-- Содержание разделов: каждый <template> — раздел, каждый <article> — слайд -->
+<div id="src" hidden>
+
+<template data-id="basics" data-title="Первая программа" data-desc="print, input, отступы, комментарии" data-grp="Основы">
+<article><h2>Программа выполняется сверху вниз</h2>
+<p>Python читает файл строка за строкой. Функция <code>main()</code> не нужна, точка с запятой в конце строки не нужна.</p>
+<pre><code>print("Привет!")
+print("Это вторая строка")</code></pre>
+<p>Запуск: <code>python hello.py</code> в терминале или кнопка Run в редакторе (Thonny, VS Code, IDLE).</p>
+<div class="kid"><b>Новичку:</b> программа — это список команд, который компьютер выполняет по порядку, как рецепт.</div></article>
+
+<article><h2>print: вывод на экран</h2>
+<pre><code>print("Привет,", "Маша")   <span class="c"># Привет, Маша</span>
+print(1, 2, 3, sep="-")     <span class="c"># 1-2-3</span>
+print("без переноса", end="")
+print()                     <span class="c"># пустая строка</span></code></pre>
+<p>Несколько значений через запятую выводятся через пробел. <code>sep</code> задаёт разделитель, <code>end</code> — что печатать в конце (по умолчанию перевод строки).</p>
+<div class="cmp"><div><b>Python</b><pre><code>print("x =", x)</code></pre></div><div><b>JS</b><pre><code>console.log("x =", x);</code></pre></div><div><b>PHP</b><pre><code>echo "x = $x";</code></pre></div></div></article>
+
+<article><h2>input: ввод с клавиатуры</h2>
+<pre><code>name = input("Как тебя зовут? ")
+print("Привет,", name)</code></pre>
+<p><code>input()</code> показывает подсказку, ждёт, пока пользователь нажмёт Enter, и возвращает введённое.</p>
+<div class="vs"><b>Важно:</b> <code>input()</code> всегда возвращает строку, даже если ввели цифры. Как превратить её в число, разобрано в разделе 2.</div></article>
+
+<article><h2>Отступы вместо фигурных скобок</h2>
+<p>Блок начинается после двоеточия <code>:</code> и состоит из строк с одинаковым отступом, обычно 4 пробела. Блок заканчивается, когда отступ возвращается назад.</p>
+<div class="cmp"><div><b>Python</b><pre><code>if x &gt; 0:
+    print("плюс")
+    print("в if")
+print("после if")</code></pre></div><div><b>JS / PHP</b><pre><code>if (x &gt; 0) {
+  console.log("плюс");
+}
+console.log("после");</code></pre></div></div>
+<div class="vs"><b>Отличие от JS/PHP:</b> отступ здесь часть синтаксиса. Сдвинули строку, и программа стала другой. Табы и пробелы смешивать нельзя: будет <code>IndentationError</code>.</div></article>
+
+<article><h2>Комментарии</h2>
+<pre><code><span class="c"># это комментарий до конца строки</span>
+x = 5  <span class="c"># можно и после кода</span></code></pre>
+<p>Многострочного <code>/* */</code> нет. Каждую строку комментируют отдельно, в редакторе это обычно <code>Ctrl+/</code>.</p>
+<div class="kid"><b>Новичку:</b> двоеточие значит «дальше идут команды». Всё, что сдвинуто под ним вправо, выполняется внутри.</div></article>
+</template>
+
+<template data-id="types" data-title="Переменные и типы" data-desc="int, float, str, bool, None, преобразования" data-grp="Основы">
+<article><h2>Переменные</h2>
+<p>Переменная создаётся при первом присваивании. Не нужны ни <code>let</code>, ни <code>$</code>.</p>
+<pre><code>age = 14
+name = "Маша"
+age = "четырнадцать"   <span class="c"># так можно</span>
+a, b = 1, 2            <span class="c"># две сразу</span></code></pre>
+<p>Тип хранится у значения, а не у переменной, поэтому переменной можно присвоить значение другого типа.</p>
+<p>Имена пишут <code>snake_case</code>: <code>max_speed</code>, а не <code>maxSpeed</code>.</p></article>
+
+<article><h2>Пять базовых типов</h2>
+<div class="rows">
+<div><span>int</span><span><code>5</code>, <code>-12</code> — целое число любого размера</span></div>
+<div><span>float</span><span><code>3.14</code>, <code>2.0</code> — дробное число</span></div>
+<div><span>str</span><span><code>"кот"</code> или <code>'кот'</code>, кавычки работают одинаково</span></div>
+<div><span>bool</span><span><code>True</code>, <code>False</code> — <b>с заглавной буквы</b><small>JS и PHP: true / false</small></span></div>
+<div><span>None</span><span>«ничего, нет значения»<small>аналог null; undefined в Python нет</small></span></div>
+</div>
+<pre><code>print(type(5))      <span class="c"># &lt;class 'int'&gt;</span>
+print(len("кот"))   <span class="c"># 3</span></code></pre></article>
+
+<article><h2>Преобразование типов</h2>
+<pre><code>n = int(input("Сколько? "))  <span class="c"># "5" → 5</span>
+x = float("2.5")             <span class="c"># 2.5</span>
+s = str(42)                  <span class="c"># "42"</span>
+int(3.9)                     <span class="c"># 3, отбрасывает</span>
+int("abc")                   <span class="c"># ValueError</span></code></pre>
+<p>Ввод почти всегда начинается с <code>int(input())</code>, иначе с числом не получится считать.</p></article>
+
+<article><h2>Python не приводит типы сам</h2>
+<div class="cmp"><div><b>JS</b><pre><code>"5" + 5   // "55"</code></pre></div><div><b>PHP</b><pre><code>"5" + 5   // 10</code></pre></div><div><b>Python</b><pre><code>"5" + 5   # TypeError</code></pre></div></div>
+<p>Типы нужно привести явно: <code>int("5") + 5</code> даёт 10, а <code>"5" + str(5)</code> даёт "55".</p>
+<div class="vs"><b>Почему это хорошо:</b> ошибка видна сразу, а не превращается в странный результат через три функции.</div>
+<p>Сравнение тоже строгое: <code>1 == "1"</code> равно <code>False</code>, поэтому <code>===</code> в Python не нужен.</p></article>
+
+<article><h2>f-строки: переменные в тексте</h2>
+<div class="cmp"><div><b>Python</b><pre><code>f"Привет, {name}! Тебе {age + 1}"</code></pre></div><div><b>JS</b><pre><code>`Привет, ${name}! Тебе ${age + 1}`</code></pre></div><div><b>PHP</b><pre><code>"Привет, $name! Тебе " . ($age + 1)</code></pre></div></div>
+<p>Буква <code>f</code> перед кавычкой обязательна, без неё скобки выведутся как текст. Внутри <code>{}</code> можно писать любое выражение.</p>
+<div class="kid"><b>Новичку:</b> переменная — это коробка с подписью. <code>input()</code> всегда кладёт в неё текст, поэтому для счёта его нужно превратить в число через <code>int()</code>.</div></article>
+</template>
+
+<template data-id="ops" data-title="Операции" data-desc="/ и //, %, сравнения, and/or/not" data-grp="Основы">
+<article><h2>Арифметика</h2>
+<div class="rows">
+<div><span>7 / 2</span><span><code>3.5</code> — всегда float, даже <code>4 / 2 = 2.0</code></span></div>
+<div><span>7 // 2</span><span><code>3</code> — деление нацело<small>JS: Math.floor(7/2), PHP: intdiv(7, 2)</small></span></div>
+<div><span>7 % 2</span><span><code>1</code> — остаток. Проверка на чётность: <code>n % 2 == 0</code></span></div>
+<div><span>2 ** 10</span><span><code>1024</code> — степень</span></div>
+<div><span>"ab" * 3</span><span><code>"ababab"</code> — строку можно умножать</span></div>
+</div></article>
+
+<article><h2>Сравнения</h2>
+<pre><code>x = 5
+x == 5        <span class="c"># True</span>
+x != 3        <span class="c"># True</span>
+0 &lt; x &lt; 10    <span class="c"># True, как в математике</span>
+"a" &lt; "b"     <span class="c"># True, по алфавиту</span></code></pre>
+<p>Цепочка <code>0 &lt; x &lt; 10</code> означает «x больше 0 и меньше 10». В JS такая запись работает неправильно.</p></article>
+
+<article><h2>Логика и изменение переменной</h2>
+<div class="cmp"><div><b>Python</b><pre><code>a and b
+a or b
+not a</code></pre></div><div><b>JS / PHP</b><pre><code>a &amp;&amp; b
+a || b
+!a</code></pre></div></div>
+<pre><code>x += 1   <span class="c"># увеличить на 1</span>
+x -= 2
+x *= 3</code></pre>
+<div class="vs"><b>Ловушка:</b> операторов <code>++</code> и <code>--</code> нет. <code>x++</code> даёт синтаксическую ошибку, а <code>++x</code> молча ничего не делает.</div></article>
+
+<article><h2>Полезные функции для чисел</h2>
+<pre><code>round(3.567, 1)  <span class="c"># 3.6</span>
+abs(-4)          <span class="c"># 4</span>
+max(3, 8, 1)     <span class="c"># 8</span>
+min(3, 8, 1)     <span class="c"># 1</span></code></pre>
+<div class="kid"><b>Новичку:</b> <code>//</code> отвечает на вопрос «сколько целых раз помещается», <code>%</code> — «сколько осталось». 17 конфет на 5 человек: <code>17 // 5 = 3</code> каждому, <code>17 % 5 = 2</code> остаётся.</div></article>
+</template>
+
+<template data-id="cond" data-title="Условия" data-desc="if / elif / else, что считается ложью" data-grp="Основы">
+<article><h2>if / elif / else</h2>
+<div class="cmp"><div><b>Python</b><pre><code>if score &gt;= 90:
+    print("5")
+elif score &gt;= 70:
+    print("4")
+else:
+    print("учить ещё")</code></pre></div><div><b>JS / PHP</b><pre><code>if (score &gt;= 90) {
+  ...
+} else if (score &gt;= 70) {
+  ...   // PHP: elseif
+} else { ... }</code></pre></div></div>
+<p>Скобки вокруг условия не нужны, двоеточие обязательно. <code>elif</code> сокращает «else if».</p></article>
+
+<article><h2>Несколько условий</h2>
+<pre><code>age = int(input())
+if age &gt;= 7 and age &lt;= 17:
+    print("ученик")
+
+if 7 &lt;= age &lt;= 17:      <span class="c"># то же короче</span>
+    print("ученик")
+
+if not age:             <span class="c"># если 0</span>
+    print("ноль?")</code></pre>
+<p>Привычного <code>switch</code> нет, вместо него пишут цепочку <code>elif</code>.</p></article>
+
+<article><h2>Что считается ложью</h2>
+<p>Ложны <code>False</code>, <code>0</code>, <code>0.0</code>, <code>""</code>, <code>None</code>, пустые <code>[]</code>, <code>()</code>, <code>{}</code>. Всё остальное истинно.</p>
+<pre><code>name = input()
+if name:
+    print("Привет,", name)
+else:
+    print("Пустой ввод")</code></pre>
+<div class="vs"><b>Отличие:</b> в JS пустой массив <code>[]</code> истинен, а в Python ложен. Строка <code>"0"</code> в Python истинна (непустая строка), а в PHP ложна.</div></article>
+
+<article><h2>Условия с Роботом</h2>
+<pre><code>if wall_is_on_the_right():
+    move_down()
+else:
+    move_right()
+
+if not cell_is_filled():
+    fill_cell()</code></pre>
+<div class="kid"><b>Новичку:</b> <code>if</code> — это развилка. Робот задаёт себе вопрос («справа стена?») и выбирает одну дорогу. По <code>elif</code> он идёт, только если на все вопросы выше ответ «нет».</div></article>
+</template>
+
+<template data-id="loops" data-title="Циклы и range" data-desc="for, range, while, break" data-grp="Повторение и данные">
+<article><h2>for: повторить N раз</h2>
+<div class="cmp"><div><b>Python</b><pre><code>for i in range(5):
+    print(i)</code></pre></div><div><b>JS / PHP</b><pre><code>for (let i = 0; i &lt; 5; i++) {
+  console.log(i);
+}</code></pre></div></div>
+<p>Выведет 0, 1, 2, 3, 4. Цикл <code>for</code> в Python перебирает элементы, как <code>for...of</code> в JS или <code>foreach</code> в PHP. <code>range</code> выдаёт ему числа.</p>
+<pre><code>for ch in "кот":   <span class="c"># и по буквам</span>
+    print(ch)</code></pre></article>
+
+<article><h2>range — это правило, а не список</h2>
+<p><code>range(start, stop, step)</code> выдаёт числа по одному, когда их просит цикл, и сам ничего не хранит.</p>
+<pre><code>r = range(5)
+print(r)        <span class="c"># range(0, 5)</span>
+print(list(r))  <span class="c"># [0, 1, 2, 3, 4]</span>
+print(len(r))   <span class="c"># 5</span>
+print(3 in r)   <span class="c"># True</span></code></pre>
+<p>Поэтому <code>print(range(5))</code> печатает не числа. Чтобы их увидеть, используйте <code>list(...)</code>.</p>
+<div class="vs"><b>Для JS:</b> похоже на ленивый генератор <code>function*</code>, а не на готовый массив.</div></article>
+
+<article><h2>Правая граница не входит</h2>
+<p><code>range(2, 7)</code>: начинаем с 2 и останавливаемся <b>перед</b> 7.</p>
+<div class="cells">
+<div class="cell"><b>0</b></div><div class="cell"><b>1</b></div><div class="cell on"><b>2</b>start</div><div class="cell on"><b>3</b></div><div class="cell on"><b>4</b></div><div class="cell on"><b>5</b></div><div class="cell on"><b>6</b></div><div class="cell stop"><b>7</b><span class="neg">stop</span></div><div class="cell"><b>8</b></div>
+</div>
+<p>Чисел ровно <b>stop − start</b>: 7 − 2 = 5, без всяких «плюс один».</p>
+<p>Ради этого правило так и устроено: <code>range(n)</code> даёт ровно n чисел, а <code>range(len(a))</code> даёт ровно все индексы списка.</p></article>
+
+<article><h2>Пять записей range</h2>
+<div class="rows">
+<div><span>range(5)</span><span>0 1 2 3 4<small>«пять раз, с нуля»</small></span></div>
+<div><span>range(1, 6)</span><span>1 2 3 4 5<small>«от 1 до 5 включительно»</small></span></div>
+<div><span>range(0, 10, 2)</span><span>0 2 4 6 8<small>«с шагом 2»</small></span></div>
+<div><span>range(5, 0, -1)</span><span>5 4 3 2 1<small>«обратный отсчёт, 0 не входит»</small></span></div>
+<div><span>range(5, 0)</span><span>ничего<small>шаг +1 не идёт вниз: цикл не выполнится ни разу, ошибки не будет</small></span></div>
+</div>
+<p>Нужно от 1 до N включительно? Пишите <code>range(1, N + 1)</code>.</p></article>
+
+<article><h2>Ловушка для PHP-разработчика</h2>
+<div class="cmp"><div><b>PHP</b><pre><code>range(1, 5)  // 1 2 3 4 5</code></pre></div><div><b>Python</b><pre><code>range(1, 5)  # 1 2 3 4</code></pre></div></div>
+<div class="vs">Функции называются одинаково, но в PHP правая граница входит, а в Python нет. Правило Python совпадает с условием JS-цикла <code>i &lt; stop</code>.</div></article>
+
+<article><h2>while: пока условие верно</h2>
+<p>Это <b>главный цикл в задачах с Роботом</b>: размер поля заранее не известен, поэтому Робот идёт, пока не упрётся в стену.</p>
+<pre><code><span class="c"># вниз до стены</span>
+while not wall_is_beneath():
+    move_down()
+
+<span class="c"># ровно 5 клеток вправо, закрашивая</span>
+for i in range(5):
+    fill_cell()
+    move_right()</code></pre></article>
+
+<article><h2>break, continue и while True</h2>
+<pre><code>while True:
+    if wall_is_on_the_right():
+        break          <span class="c"># выйти из цикла</span>
+    move_right()</code></pre>
+<ul><li><code>break</code> выходит из цикла, <code>continue</code> сразу переходит к следующему шагу.</li><li>Цикла <code>do...while</code> нет. Вместо него пишут <code>while True:</code> с <code>break</code> внутри.</li><li>Если счётчик не нужен, его называют <code>_</code>: <code>for _ in range(3):</code>.</li></ul>
+<div class="kid"><b>Новичку:</b> <code>for</code> значит «сделай N раз», <code>while</code> — «делай, пока…». Если условие <code>while</code> никогда не станет ложным, программа зависнет.</div></article>
+</template>
+
+<template data-id="lists" data-title="Списки" data-desc="массивы Python: индексы, методы, срезы" data-grp="Повторение и данные">
+<article><h2>Список — это массив</h2>
+<pre><code>nums = [10, 20, 30, 40]
+nums[0]     <span class="c"># 10, индексы с нуля</span>
+nums[-1]    <span class="c"># 40, с конца</span>
+len(nums)   <span class="c"># 4</span>
+nums[1] = 25
+empty = []</code></pre>
+<div class="cells">
+<div class="cell">0<b>10</b><span class="neg">-4</span></div><div class="cell">1<b>20</b><span class="neg">-3</span></div><div class="cell">2<b>30</b><span class="neg">-2</span></div><div class="cell on">3<b>40</b><span class="neg">-1</span></div>
+</div>
+<div class="vs">Длину узнают через <code>len(nums)</code>, а не <code>nums.length</code> или <code>count($nums)</code>. Отрицательных индексов в JS нет (там <code>nums.at(-1)</code>).</div></article>
+
+<article><h2>Как менять список</h2>
+<div class="rows">
+<div><span>a.append(5)</span><span>добавить в конец<small>JS: push, PHP: $a[] = 5</small></span></div>
+<div><span>a.insert(0, 5)</span><span>вставить на позицию 0<small>JS: unshift</small></span></div>
+<div><span>a.pop()</span><span>убрать последний и вернуть его</span></div>
+<div><span>a.remove(5)</span><span>удалить первое значение 5</span></div>
+<div><span>5 in a</span><span>есть ли значение<small>JS: includes, PHP: in_array</small></span></div>
+<div><span>a.sort()</span><span>сортировать на месте</span></div>
+<div><span>sum(a), max(a)</span><span>сумма, максимум; есть ещё <code>min(a)</code></span></div>
+</div>
+<div class="vs"><b>Ловушка:</b> <code>a = a.append(5)</code> испортит переменную, потому что метод меняет сам список и возвращает <code>None</code>.</div></article>
+
+<article><h2>Перебор списка</h2>
+<pre><code>names = ["Аня", "Боря", "Вика"]
+
+for name in names:           <span class="c"># по значениям</span>
+    print(name)
+
+for i in range(len(names)):  <span class="c"># по индексам</span>
+    print(i, names[i])</code></pre>
+<p>Перебор по значениям — основной способ. Индекс нужен, только если надо знать номер или заменить элемент.</p>
+<p>Не удаляйте элементы из списка внутри <code>for</code> по нему же: цикл пропустит часть элементов.</p></article>
+
+<article><h2>Срезы: правило как у range</h2>
+<pre><code>a = [0, 10, 20, 30, 40, 50]
+a[1:4]   <span class="c"># [10, 20, 30]</span>
+a[:3]    <span class="c"># [0, 10, 20]</span>
+a[3:]    <span class="c"># [30, 40, 50]</span>
+a[::2]   <span class="c"># [0, 20, 40]</span>
+a[::-1]  <span class="c"># наоборот</span>
+"Python"[0:3]  <span class="c"># "Pyt"</span></code></pre>
+<p><code>[start:stop:step]</code> работает как range: stop не входит. Срез создаёт новый список.</p>
+<div class="vs">В JS то же самое пишется <code>a.slice(1, 4)</code>. В PHP <code>array_slice($a, 1, 3)</code>: третий аргумент там означает длину, а не конец.</div></article>
+
+<article><h2>Две ловушки</h2>
+<h3>b = a не копирует список</h3>
+<pre><code>a = [1, 2]
+b = a
+b.append(3)
+print(a)   <span class="c"># [1, 2, 3]</span></code></pre>
+<p>Обе переменные указывают на один и тот же список, как в JS. В PHP массив при присваивании копируется. Копию делают так: <code>b = a.copy()</code> или <code>b = a[:]</code>.</p>
+<h3>Выход за границу — ошибка</h3>
+<pre><code>a = [1, 2, 3]
+a[3]   <span class="c"># IndexError</span></code></pre>
+<p>В JS здесь будет <code>undefined</code>, в PHP <code>null</code>. Последний индекс равен <code>len(a) - 1</code>.</p></article>
+</template>
+
+<template data-id="tuples" data-title="Кортежи" data-desc="неизменяемые списки и распаковка" data-grp="Повторение и данные">
+<article><h2>Кортеж: список, который нельзя менять</h2>
+<pre><code>point = (3, 5)
+point[0]       <span class="c"># 3</span>
+len(point)     <span class="c"># 2</span>
+point[0] = 7   <span class="c"># TypeError</span></code></pre>
+<p>Кортеж создаётся круглыми скобками и читается так же, как список: индексы, срезы, <code>len</code>, <code>for</code>, <code>in</code>. Изменить, добавить или удалить элемент нельзя.</p>
+<div class="vs">В JS и PHP прямого аналога нет, ближе всего <code>Object.freeze([3, 5])</code>.</div></article>
+
+<article><h2>Запятая и распаковка</h2>
+<pre><code>one = (5,)     <span class="c"># кортеж из одного</span>
+num = (5)      <span class="c"># просто число 5</span>
+p = 3, 5       <span class="c"># тоже кортеж</span>
+
+x, y = point   <span class="c"># распаковка</span></code></pre>
+<p>Кортеж делает запятая, а не скобки.</p>
+<div class="cmp"><div><b>JS</b><pre><code>const [x, y] = point;</code></pre></div><div><b>PHP</b><pre><code>[$x, $y] = $point;</code></pre></div></div></article>
+
+<article><h2>Где встречаются кортежи</h2>
+<h3>Два значения из функции</h3>
+<pre><code>def size():
+    return 8, 5
+
+w, h = size()</code></pre>
+<h3>Обмен значений</h3>
+<pre><code>a, b = b, a</code></pre>
+<p>Справа создаётся кортеж, слева он распаковывается, поэтому временная переменная не нужна.</p></article>
+
+<article><h2>Список или кортеж</h2>
+<div class="rows">
+<div><span>Изменять</span><span>список — можно, кортеж — нет</span></div>
+<div><span>Хранит</span><span>список: однотипное (оценки, шаги)<small>кортеж: поля одной вещи, например (x, y)</small></span></div>
+<div><span>Аналог</span><span>список — массив JS/PHP<small>кортеж — замороженный массив</small></span></div>
+</div>
+<div class="kid"><b>Новичку:</b> список — это поезд, к нему можно прицепить вагон. Кортеж — запечатанная коробка: заглянуть можно, переложить нельзя. Если сомневаешься, бери список.</div></article>
+</template>
+
+<template data-id="func" data-title="Функции" data-desc="def, параметры, return, свои команды Робота" data-grp="Свои команды">
+<article><h2>Объявление функции</h2>
+<div class="cmp"><div><b>Python</b><pre><code>def square(x):
+    return x * x</code></pre></div><div><b>JS</b><pre><code>function square(x) {
+  return x * x;
+}</code></pre></div><div><b>PHP</b><pre><code>function square($x) {
+  return $x * $x;
+}</code></pre></div></div>
+<p>Слово <code>def</code>, имя, параметры в скобках, двоеточие, тело с отступом.</p></article>
+
+<article><h2>Параметры и return</h2>
+<pre><code>def greet(name, times=1):
+    for _ in range(times):
+        print("Привет,", name)
+
+greet("Маша")             <span class="c"># times = 1</span>
+greet("Маша", 3)
+greet(name="Петя", times=2)</code></pre>
+<ul><li>Значения по умолчанию: <code>times=1</code>.</li><li>Аргументы можно передавать по имени.</li><li>Если <code>return</code> нет, функция возвращает <code>None</code>.</li></ul></article>
+
+<article><h2>Сначала определи, потом вызывай</h2>
+<pre><code>go()        <span class="c"># NameError</span>
+
+def go():
+    move_right()</code></pre>
+<div class="vs"><b>Отличие от JS:</b> в JS объявление функции «поднимается» (hoisting), и её можно вызвать выше по коду. В Python файл выполняется сверху вниз, поэтому функцию нужно определить раньше вызова.</div></article>
+
+<article><h2>Свои команды для Робота</h2>
+<pre><code>def go_right(n):
+    """Пройти n клеток вправо."""
+    for _ in range(n):
+        move_right()
+
+def fill_row():
+    """Закрасить ряд до стены."""
+    while not wall_is_on_the_right():
+        fill_cell()
+        move_right()
+    fill_cell()
+
+go_right(3)
+fill_row()</code></pre>
+<div class="kid"><b>Новичку:</b> функция — это новая команда, которой мы учим Робота. Объяснили один раз, дальше просто пишем <code>fill_row()</code>.</div></article>
+
+<article><h2>Область видимости</h2>
+<pre><code>steps = 0
+
+def step():
+    global steps   <span class="c"># иначе ошибка</span>
+    steps += 1
+    move_right()</code></pre>
+<p>Читать глобальную переменную функция может без объявлений. Чтобы её <b>изменить</b>, нужна строка <code>global</code>, иначе будет <code>UnboundLocalError</code>.</p>
+<div class="vs">В PHP функция без <code>global</code> вообще не видит внешние переменные, а в JS видит и может менять. Для новичка проще правило: данные передаём параметрами, результат возвращаем через <code>return</code>.</div></article>
+</template>
+
+<template data-id="imports" data-title="Импорты" data-desc="import, from … import, готовые модули" data-grp="Свои команды">
+<article><h2>import: готовые команды</h2>
+<pre><code>import math
+print(math.sqrt(16))   <span class="c"># 4.0</span>
+
+from random import randint
+print(randint(1, 6))   <span class="c"># кубик, 6 входит</span>
+
+from pyrob.api import *   <span class="c"># всё сразу</span>
+import math as m          <span class="c"># короткое имя</span></code></pre>
+<div class="cmp"><div><b>JS</b><pre><code>import { randint } from "./random.js";</code></pre></div><div><b>PHP</b><pre><code>require "random.php";</code></pre></div></div></article>
+
+<article><h2>Что важно про импорты</h2>
+<ul><li><code>from ... import *</code> удобен для Робота, но в обычных программах его избегают: становится непонятно, откуда взялось имя.</li><li>Свой файл <code>helpers.py</code>, лежащий рядом, подключается через <code>import helpers</code>.</li><li>Не называйте свои файлы <code>random.py</code> или <code>math.py</code>: они подменят стандартные модули.</li></ul>
+<div class="vs"><b>О командах Робота:</b> в примерах используется библиотека <code>pyrob</code>. В других библиотеках команды называются иначе, а задачи могут оформляться шаблоном с <code>@task</code> и <code>run_tasks()</code>. Шаблон берите из задания как есть.</div></article>
+</template>
+
+<template data-id="practice" data-title="Практика с Роботом" data-desc="ошибки, маршруты, задачи с решениями" data-grp="Практика">
+<article><h2>Частые ошибки</h2>
+<div class="rows">
+<div><span>IndentationError</span><span>неверный отступ или смешаны табы и пробелы</span></div>
+<div><span>SyntaxError</span><span>забыто двоеточие, скобка или кавычка</span></div>
+<div><span>NameError</span><span>опечатка в имени, или функция вызвана раньше, чем определена</span></div>
+<div><span>TypeError</span><span>смешаны строка и число: <code>"5" + 5</code></span></div>
+<div><span>ValueError</span><span><code>int("пять")</code></span></div>
+<div><span>IndexError</span><span>индекс за границей списка</span></div>
+<div><span>Зависла</span><span>условие <code>while</code> никогда не становится ложным</span></div>
+</div>
+<p>Сообщение об ошибке читайте снизу вверх: последняя строка говорит, <b>что</b> случилось, строка с <code>line N</code> — <b>где</b>.</p></article>
+
+<article><h2>Маршрут Робота как список</h2>
+<pre><code>route = ["R", "R", "D", "D", "R"]
+
+for cmd in route:
+    if cmd == "R":
+        move_right()
+    elif cmd == "D":
+        move_down()
+    fill_cell()</code></pre>
+<p>Маршрут хранится как данные, а не как код. Поменяли список, и Робот пошёл иначе, а цикл остался тем же.</p>
+<pre><code><span class="c"># лесенка: ступеньки разной длины</span>
+for n in [3, 2, 4]:
+    for _ in range(n):
+        move_right()
+    move_down()</code></pre></article>
+
+<article><h2>Задачи 1–3</h2>
+<p><b>1.</b> Спросить имя и возраст, вывести «Маша, через 5 лет тебе будет 19».</p>
+<details><summary>Решение</summary><pre><code>name = input("Имя: ")
+age = int(input("Возраст: "))
+print(f"{name}, через 5 лет тебе будет {age + 5}")</code></pre></details>
+<p><b>2.</b> Вывести чётные числа от 2 до 20.</p>
+<details><summary>Решение</summary><pre><code>for i in range(2, 21, 2):
+    print(i)</code></pre></details>
+<p><b>3.</b> Найти максимум в списке оценок, не используя <code>max()</code>.</p>
+<details><summary>Решение</summary><pre><code>marks = [4, 5, 3, 5, 4]
+m = marks[0]
+for x in marks:
+    if x &gt; m:
+        m = x
+print(m)</code></pre></details></article>
+
+<article><h2>Задачи 4–6 с Роботом</h2>
+<p><b>4.</b> Довести Робота в правый нижний угол.</p>
+<details><summary>Решение</summary><pre><code>while not wall_is_on_the_right():
+    move_right()
+while not wall_is_beneath():
+    move_down()</code></pre></details>
+<p><b>5.</b> Идти вправо до стены и закрашивать каждую вторую клетку.</p>
+<details><summary>Решение</summary><pre><code>i = 0
+while not wall_is_on_the_right():
+    if i % 2 == 0:
+        fill_cell()
+    move_right()
+    i += 1
+if i % 2 == 0:
+    fill_cell()</code></pre></details>
+<p><b>6.</b> Закрасить прямоугольник 3×4 с помощью функции <code>fill_line(n)</code>.</p>
+<details><summary>Решение</summary><pre><code>def fill_line(n):
+    for _ in range(n - 1):
+        fill_cell()
+        move_right()
+    fill_cell()
+    for _ in range(n - 1):
+        move_left()
+
+for row in range(3):
+    fill_line(4)
+    if row &lt; 2:
+        move_down()</code></pre></details></article>
+
+<article><h2>Что дальше</h2>
+<p>Уровень 1 пройден. Во втором уровне будут:</p>
+<ul><li>строки подробно: методы <code>split</code>, <code>join</code>, <code>replace</code>;</li><li>словари <code>dict</code> — аналог ассоциативных массивов PHP и объектов JS;</li><li>идиомы: <code>enumerate</code>, <code>any</code>, <code>all</code>, генераторы списков.</li></ul>
+<div class="kid"><b>Совет:</b> сначала пусть ученик решит каждую задачу Робота «руками», а уже потом обобщает повторяющиеся куски в функции.</div></article>
+</template>
+</div>
+
+<script>
+{
+const svg=document.getElementById('fieldsvg');
+const C=40,cols=10,rows=5,ry=2,wallX=7;
+let h='';
+for(let x=0;x<cols;x++)for(let y=0;y<rows;y++){const f=y===ry&&x<wallX;h+=`<rect x="${x*C+1}" y="${y*C+1}" width="${C-2}" height="${C-2}" rx="3" fill="${f?'var(--blue)':'var(--card)'}"/>`}
+h+=`<line x1="${wallX*C}" y1="${(ry-1)*C}" x2="${wallX*C}" y2="${(ry+2)*C}" stroke="var(--red)" stroke-width="6" stroke-linecap="round"/>`;
+h+=`<rect x="0" y="0" width="${cols*C}" height="${rows*C}" fill="none" stroke="var(--ink)" stroke-width="4"/>`;
+h+=`<g transform="translate(${(wallX-1)*C} ${ry*C})"><rect x="7" y="8" width="26" height="26" rx="6" fill="var(--ink)"/><rect x="10" y="11" width="20" height="10" rx="3" fill="var(--bg)"/><circle cx="15.5" cy="16" r="2.6" fill="var(--blue)"/><circle cx="24.5" cy="16" r="2.6" fill="var(--blue)"/><line x1="20" y1="8" x2="20" y2="3" stroke="var(--ink)" stroke-width="2"/><circle cx="20" cy="3" r="2.4" fill="var(--red)"/></g>`;
+svg.innerHTML=h;
+
+const topics=[...document.querySelectorAll('#src template')].map(t=>({id:t.dataset.id,title:t.dataset.title,desc:t.dataset.desc,grp:t.dataset.grp,tpl:t}));
+const store={get(k,d){try{const v=localStorage.getItem(k);return v?JSON.parse(v):d}catch(e){return d}},set(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}}};
+let done=store.get('py1-done',{}),pos=store.get('py1-pos',{});
+const check='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12.5l4.5 4.5L19 7"/></svg>';
+
+function renderToc(){
+  let out='',g='';
+  topics.forEach((t,i)=>{
+    const n=t.tpl.content.querySelectorAll('article').length;
+    if(t.grp!==g){if(g)out+='</div>';g=t.grp;out+=`<p class="grp">${g}</p><div class="cards">`}
+    out+=`<a class="tc${done[t.id]?' done':''}" href="#${t.id}"><span class="n">${i+1}</span><span><b>${t.title}</b><span>${t.desc} · ${n} слайдов</span></span>${check}</a>`;
+  });
+  document.getElementById('toc').innerHTML=out+'</div>';
+  const c=topics.filter(t=>done[t.id]).length;
+  document.getElementById('pbar').style.width=(c/topics.length*100)+'%';
+  document.getElementById('ptxt').textContent=`Пройдено ${c} из ${topics.length}`;
+}
+
+const deck=document.getElementById('deck'),prev=document.getElementById('prev'),next=document.getElementById('next'),count=document.getElementById('count'),dots=document.getElementById('dots');
+let cur=null,idx=0,slides=[];
+
+function fitHeight(){if(slides[idx])deck.style.height=slides[idx].offsetHeight+'px'}
+const ro=new ResizeObserver(()=>{if(cur)fitHeight()});
+
+function openTopic(id){
+  const ti=topics.findIndex(t=>t.id===id);
+  if(ti<0){showHome();return}
+  cur=topics[ti];
+  document.getElementById('ttl').textContent=`${ti+1}. ${cur.title}`;
+  const arts=[...cur.tpl.content.querySelectorAll('article')];
+  deck.innerHTML='';
+  arts.forEach((a,i)=>{
+    const s=document.createElement('section');s.className='slide';
+    const inn=document.createElement('div');inn.className='in';
+    const num=document.createElement('span');num.className='num';num.textContent=`Раздел ${ti+1} · слайд ${i+1} из ${arts.length}`;
+    inn.appendChild(num);inn.append(...a.cloneNode(true).childNodes);
+    if(i===arts.length-1){
+      const e=document.createElement('div');e.className='end';
+      const nt=topics[ti+1];
+      e.innerHTML=`<p><b>Раздел «${cur.title}» пройден.</b></p>`+(nt?`<button class="btn pri" type="button" data-go="${nt.id}">Дальше: ${nt.title} →</button>`:'')+`<button class="btn" type="button" data-go="home">К разделам</button>`;
+      inn.appendChild(e);
+    }
+    s.appendChild(inn);deck.appendChild(s);
+  });
+  slides=[...deck.children];
+  ro.disconnect();slides.forEach(s=>ro.observe(s));
+  dots.innerHTML=slides.map(()=>'<i></i>').join('');
+  document.getElementById('home').classList.remove('on');
+  document.getElementById('topic').classList.add('on');
+  const start=Math.min(pos[id]||0,slides.length-1);
+  requestAnimationFrame(()=>{deck.scrollLeft=start*deck.clientWidth;setIdx(start);window.scrollTo(0,0)});
+}
+
+function showHome(){
+  cur=null;ro.disconnect();
+  document.getElementById('topic').classList.remove('on');
+  document.getElementById('home').classList.add('on');
+  renderToc();window.scrollTo(0,0);
+}
+
+function setIdx(i){
+  idx=i;fitHeight();
+  count.textContent=`${i+1} / ${slides.length}`;
+  [...dots.children].forEach((d,k)=>d.classList.toggle('on',k===i));
+  prev.disabled=i===0;next.disabled=i===slides.length-1;
+  pos[cur.id]=i;store.set('py1-pos',pos);
+  if(i===slides.length-1&&!done[cur.id]){done[cur.id]=1;store.set('py1-done',done)}
+}
+
+function go(i){
+  i=Math.max(0,Math.min(slides.length-1,i));
+  if(i!==idx)setIdx(i);
+  slides[i].scrollIntoView({behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth',block:'nearest',inline:'start'});
+  const top=deck.getBoundingClientRect().top+window.scrollY-60;
+  if(window.scrollY>top)window.scrollTo({top:Math.max(0,top)});
+}
+
+let t;
+deck.addEventListener('scroll',()=>{clearTimeout(t);t=setTimeout(()=>{if(!cur)return;const i=Math.round(deck.scrollLeft/deck.clientWidth);if(i!==idx){setIdx(i);const top=deck.getBoundingClientRect().top+window.scrollY-60;if(window.scrollY>top)window.scrollTo({top:Math.max(0,top)})}},90)});
+prev.addEventListener('click',()=>go(idx-1));
+next.addEventListener('click',()=>go(idx+1));
+deck.addEventListener('click',e=>{const b=e.target.closest('[data-go]');if(!b)return;location.hash=b.dataset.go==='home'?'home':b.dataset.go});
+document.getElementById('back').addEventListener('click',()=>{location.hash='home'});
+document.addEventListener('keydown',e=>{if(!cur||e.target.closest('input,textarea,summary'))return;if(e.key==='ArrowRight'){e.preventDefault();go(idx+1)}if(e.key==='ArrowLeft'){e.preventDefault();go(idx-1)}});
+window.addEventListener('resize',()=>{if(cur){deck.scrollLeft=idx*deck.clientWidth;fitHeight()}});
+
+function route(){const h=location.hash.slice(1);if(h&&h!=='home')openTopic(h);else showHome()}
+window.addEventListener('hashchange',route);
+route();
+}
+</script>
+</body>
+</html>
