@@ -124,6 +124,19 @@ export function runRobotScenario(scenario: RobotScenario): RobotStep[] {
       break;
     }
 
+    case 'func_go_and_fill': {
+      // go_right(3) -> line 3 (move_right), then fill_row() -> lines 7, 8, 9
+      for (let i = 0; i < 3; i++) {
+        r.move_right(3);
+      }
+      while (!r.wall_is_on_the_right() && guard++ < maxGuard) {
+        r.fill_cell(7);
+        r.move_right(8);
+      }
+      r.fill_cell(9);
+      break;
+    }
+
     case 'cond_wall': {
       if (r.wall_is_on_the_right()) {
         r.move_down(2);

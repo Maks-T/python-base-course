@@ -55,8 +55,9 @@ export default function App() {
 
   // Human-like TTS playback in PlayerView
   const [ttsConfigured, setTtsConfigured] = useState<boolean | null>(null);
+  const [ffmpegAvailable, setFfmpegAvailable] = useState(false);
   const [humanVoiceEnabled, setHumanVoiceEnabled] = useState(false);
-  const [voiceName, setVoiceName] = useState<VoiceName>('Charon');
+  const [voiceName, setVoiceName] = useState<VoiceName>('Fenrir');
   const [voiceLoading, setVoiceLoading] = useState(false);
   const [voiceError, setVoiceError] = useState<string | null>(null);
   const audioElRef = useRef<HTMLAudioElement | null>(null);
@@ -104,7 +105,10 @@ export default function App() {
       });
 
     fetchTtsStatus().then((st) => {
-      if (!cancelled) setTtsConfigured(st.configured);
+      if (!cancelled) {
+        setTtsConfigured(st.configured);
+        setFfmpegAvailable(st.ffmpegAvailable);
+      }
     });
 
     return () => {
@@ -425,6 +429,7 @@ export default function App() {
             currentSlideIndex={activeSlideIndex}
             defaultTheme={theme}
             ttsConfigured={ttsConfigured}
+            ffmpegAvailable={ffmpegAvailable}
             voiceName={voiceName}
             onChangeVoiceName={setVoiceName}
           />

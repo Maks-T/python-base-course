@@ -106,6 +106,7 @@ export interface RobotScenario {
     | 'cond_wall'
     | 'while_wall'
     | 'func_fill_row'
+    | 'func_go_and_fill'
     | 'route_list'
     | 'stairs_list'
     | 'task_corner'
@@ -138,10 +139,12 @@ export interface GeneratedAudioClip {
   styleId: VoiceStyleId;
   audioBase64: string;
   durationSec: number;
+  cached?: boolean;
 }
 
 export type VideoResolution = '1080p' | '720p';
 export type VideoScope = 'current' | 'demo3' | 'topic' | 'full';
+export type VideoExportFormat = 'webm' | 'mp4';
 
 export interface VideoExportOptions {
   scope: VideoScope;
@@ -150,6 +153,7 @@ export interface VideoExportOptions {
   theme: 'light' | 'dark';
   burnSubtitles: boolean;
   showProgressBar: boolean;
+  exportFormat: VideoExportFormat;
   voiceName: VoiceName;
   styleId: VoiceStyleId;
   model: TtsModel;
