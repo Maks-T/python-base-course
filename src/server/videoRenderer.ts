@@ -45,6 +45,7 @@ export interface RenderOptions {
   output: string;
   audio: { kind: 'built-in' } | { kind: 'prepared'; wavPath?: string; durations: number[] };
   previewSeconds?: number;
+  crf?: number;
   signal?: AbortSignal;
   onProgress?: (fraction: number, slide: CourseSlide) => void;
 }
@@ -182,7 +183,7 @@ export async function renderCourseVideo(options: RenderOptions) {
   );
   if (mp4) {
     args.push(
-      '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'fast', '-crf', '16',
+      '-c:v', 'libx264', '-profile:v', 'high', '-preset', 'fast', '-crf', String(options.crf ?? 16),
       '-g', '15', '-bf', '2', '-c:a', 'aac', '-ar', '48000', '-ac', '2', '-b:a', '320k',
       '-movflags', '+faststart',
     );

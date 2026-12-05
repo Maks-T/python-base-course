@@ -10,18 +10,29 @@ async function main() {
     options: {
       resolution: { type: 'string', default: DEFAULT_VIDEO_RESOLUTION },
       output: { type: 'string' },
+      theme: { type: 'string', default: 'dark' },
+      crf: { type: 'string', default: '16' },
+      'burn-subtitles': { type: 'boolean' },
+      'no-progress-bar': { type: 'boolean' },
       'preview-seconds': { type: 'string' },
       help: { type: 'boolean' },
     },
   });
   if (values.help) {
-    console.log('bun run render:course [--resolution 720p|1080p|1440p|2160p] [--output FILE.mp4] [--preview-seconds N]');
+    console.log('bun run render:course [--resolution 720p|1080p|1440p|2160p] [--output FILE.mp4] [--preview-seconds N] [--theme dark|light] [--crf 1–51] [--burn-subtitles] [--no-progress-bar]');
     return;
   }
   if (!Object.hasOwn(VIDEO_RESOLUTIONS, values.resolution)) {
     throw new Error('Доступные разрешения: 720p, 1080p, 1440p, 2160p.');
   }
   const resolution = values.resolution as VideoResolution;
+  if (values.theme !== 'dark' && values.theme !== 'light') {
+    throw new Error('Доступные темы: dark, light.');
+  }
+  const crf = Number(values.crf);
+  if (!/^\d+$/.test(values.crf) || !Number.isInteger(crf) || crf < 1 || crf > 51) {
+    throw new Error('--crf должен быть целым числом от 1 до 51.');
+  }
   const previewSeconds = values['preview-seconds'] === undefined
     ? undefined
     : Number(values['preview-seconds']);
@@ -41,9 +52,10 @@ async function main() {
     slides: COURSE_SLIDES,
     audio: { kind: 'built-in' },
     format: 'mp4',
-    theme: 'dark',
-    burnSubtitles: false,
-    showProgressBar: true,
+    theme: values.theme,
+    crf,
+    burnSubtitles: values['burn-subtitles'] ?? false,
+    showProgressBar: !values['no-progress-bar'],
     signal: controller.signal,
     onProgress(fraction, slide) {
       const percent = Math.floor(fraction * 100);
