@@ -1,4 +1,4 @@
-import { renderDynamicSlideFrame } from './dynamicSceneEngine';
+import { renderDynamicSlideFrame } from './dynamicSceneEngine.ts';
 import type { CourseSlide, SubtitleCue } from '../types/course';
 
 export interface CanvasRenderParams {

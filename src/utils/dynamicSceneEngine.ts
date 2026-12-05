@@ -1,5 +1,5 @@
-import { COURSE_TOPICS } from '../data/courseData';
-import { getRobotScenario } from '../data/robotScenarios';
+import { COURSE_TOPICS } from '../data/courseData.ts';
+import { getRobotScenario } from '../data/robotScenarios.ts';
 import {
   getVideoScene,
   type BeginnerTipStep,
@@ -8,8 +8,8 @@ import {
   type SceneVisual,
   type VideoScene,
   type ZoomStep,
-} from '../data/videoScenes';
-import { runRobotScenario } from './robotEngine';
+} from '../data/videoScenes.ts';
+import { runRobotScenario } from './robotEngine.ts';
 import type { CourseSlide, RobotStep, SubtitleCue } from '../types/course';
 
 export interface DynamicRenderParams {

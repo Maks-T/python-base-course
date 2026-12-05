@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COURSE_SLIDES, COURSE_TOPICS } from './data/courseData';
+import { SRT_ASSET_URL } from './data/courseAssets';
 import { Header, type AppView } from './components/Header';
 import { OverviewView } from './components/OverviewView';
 import { PlayerView } from './components/PlayerView';
@@ -31,7 +32,6 @@ import type {
   VoiceName,
 } from './types/course';
 
-const SRT_ASSET_URL = '/assets/aistudio/Python_kurs_subtitry_9b6dba23.srt';
 
 function readStorage<T>(key: string, fallback: T): T {
   try {

@@ -17,12 +17,13 @@ import {
   X,
 } from 'lucide-react';
 import { COURSE_SLIDES, COURSE_TOPICS } from '../data/courseData';
+import { BUILT_IN_SLIDE_AUDIO_RANGES } from '../data/builtInAudio';
+import { DEFAULT_VIDEO_RESOLUTION, VIDEO_RESOLUTIONS } from '../data/videoProfiles';
 import { VOICE_OPTIONS, VOICE_STYLE_OPTIONS } from '../data/voiceOptions';
 import {
   findActiveCue,
   formatTimecode,
   remapCuesToDuration,
-  serializeSrt,
 } from '../utils/srt';
 import { renderSlideFrame } from '../utils/slideCanvasRenderer';
 import {
@@ -33,6 +34,7 @@ import {
 } from '../utils/ttsClient';
 import {
   base64ToUint8Array,
+  decodePcmWavToMonoFloat32,
   concatWavClips,
   encodeFloat32MonoToWav,
   mixChannelsToMono,
@@ -44,10 +46,8 @@ import type {
   CustomAudioTrack,
   SavedExportItem,
   SlideSegment,
-  SubtitleCue,
   TtsModel,
   VideoExportArtifact,
-  VideoExportFormat,
   VideoExportOptions,
   VideoResolution,
   VideoScope,
@@ -84,24 +84,24 @@ const PILOT_QUICK_JUMPS: Array<{ label: string; slideId: string }> = [
   { label: '8.4 Робот', slideId: 'func-4' },
 ];
 
-function pickSupportedVideoMimeType(): {
-  mimeType: string;
-  format: VideoExportFormat;
-} {
-  if (typeof MediaRecorder === 'undefined') {
-    return { mimeType: 'video/webm', format: 'webm' };
-  }
-  const candidates: Array<{ mimeType: string; format: VideoExportFormat }> = [
-    { mimeType: 'video/webm;codecs=vp9,opus', format: 'webm' },
-    { mimeType: 'video/webm;codecs=vp8,opus', format: 'webm' },
-    { mimeType: 'video/webm', format: 'webm' },
-    { mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', format: 'mp4' },
-    { mimeType: 'video/mp4', format: 'mp4' },
-  ];
-  const matched = candidates.find((c) =>
-    MediaRecorder.isTypeSupported(c.mimeType)
-  );
-  return matched ?? { mimeType: '', format: 'webm' };
+function prepareExportAudio(items: { durationSec: number; wavBytes: Uint8Array | null }[]): Uint8Array {
+  const sampleRate = 24000;
+  const clips = items.map(({ durationSec, wavBytes }) => {
+    const samples = new Float32Array(Math.round(durationSec * sampleRate));
+    if (wavBytes) {
+      const decoded = decodePcmWavToMonoFloat32(wavBytes);
+      const scale = decoded.sampleRate / sampleRate;
+      const length = Math.min(samples.length, Math.floor(decoded.monoSamples.length / scale));
+      for (let i = 0; i < length; i++) {
+        const index = i * scale;
+        const left = Math.floor(index);
+        const right = Math.min(left + 1, decoded.monoSamples.length - 1);
+        samples[i] = decoded.monoSamples[left] + (decoded.monoSamples[right] - decoded.monoSamples[left]) * (index - left);
+      }
+    }
+    return encodeFloat32MonoToWav(samples, sampleRate);
+  });
+  return concatWavClips(clips, SLIDE_GAP_SEC);
 }
 
 function triggerFileDownload(url: string, fileName: string): void {
@@ -150,18 +150,18 @@ export function VideoStudioView({
   onArtifactChange,
 }: VideoStudioViewProps) {
   const [options, setOptions] = useState<VideoExportOptions>({
-    scope: 'current',
+    scope: 'full',
     topicId: COURSE_TOPICS[0].id,
-    resolution: '720p',
+    resolution: DEFAULT_VIDEO_RESOLUTION,
     theme: 'dark',
     burnSubtitles: false,
     showProgressBar: true,
-    exportFormat: 'webm',
+    exportFormat: 'mp4',
     voiceName: voiceName || 'Fenrir',
     styleId: 'educator',
     model: 'gemini-3.8-flash-tts',
     useVoiceover: true,
-    audioSource: customAudio || customAudioLoading ? 'custom' : 'tts',
+    audioSource: 'custom',
     includeNaturalBreaths: true,
   });
 
@@ -233,7 +233,7 @@ export function VideoStudioView({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const resultCardRef = useRef<HTMLDivElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
-  const activeRecorderRef = useRef<MediaRecorder | null>(null);
+  const videoJobIdRef = useRef<string | null>(null);
   const cancelRenderFlagRef = useRef(false);
 
   const refreshSavedExports = useCallback(() => {
@@ -339,7 +339,16 @@ export function VideoStudioView({
     cacheStatus.durations,
   ]);
 
+  const useBuiltInAudio = options.audioSource === 'custom' &&
+    (customAudio?.isBuiltIn || (!customAudio && customAudioLoading)) &&
+    !selectedSlides.some((slide) => perSlideAudio[slide.id]);
+
   const estimatedDurationSec = useMemo(() => {
+    if (useBuiltInAudio) {
+      const first = BUILT_IN_SLIDE_AUDIO_RANGES[selectedSlides[0].id];
+      const last = BUILT_IN_SLIDE_AUDIO_RANGES[selectedSlides[selectedSlides.length - 1].id];
+      return last.endSec - first.startSec;
+    }
     return selectedSlides.reduce((sum, slide) => {
       const customDur =
         options.audioSource === 'custom'
@@ -353,6 +362,7 @@ export function VideoStudioView({
       return sum + dur + SLIDE_GAP_SEC;
     }, 0);
   }, [
+    useBuiltInAudio,
     selectedSlides,
     options.audioSource,
     getCustomSlideDurationSec,
@@ -360,10 +370,8 @@ export function VideoStudioView({
     cacheStatus.durations,
   ]);
 
-  const canvasDims =
-    options.resolution === '1080p'
-      ? { width: 1920, height: 1080 }
-      : { width: 1280, height: 720 };
+  const canvasDims = VIDEO_RESOLUTIONS['720p'];
+  const outputDims = VIDEO_RESOLUTIONS[options.resolution];
 
   // Animate preview loop when user clicks Play Preview
   useEffect(() => {
@@ -625,11 +633,10 @@ export function VideoStudioView({
   const handleCancelJob = () => {
     cancelRenderFlagRef.current = true;
     abortControllerRef.current?.abort();
-    if (
-      activeRecorderRef.current &&
-      activeRecorderRef.current.state !== 'inactive'
-    ) {
-      activeRecorderRef.current.stop();
+    if (videoJobIdRef.current) {
+      const id = videoJobIdRef.current;
+      videoJobIdRef.current = null;
+      void fetch(`/api/video-jobs/${id}`, { method: 'DELETE' }).catch(() => {});
     }
     setJobPhase('idle');
     setJobMessage('Операция остановлена. Уже озвученные слайды сохранены на диске.');
@@ -700,21 +707,6 @@ export function VideoStudioView({
   };
 
   const handleGenerateVideo = async () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    const useMp4 = options.exportFormat === 'mp4' && ffmpegAvailable;
-
-    if (!useMp4 && typeof MediaRecorder === 'undefined') {
-      setJobPhase('error');
-      setJobError(
-        'Ваш браузер не поддерживает запись видео через MediaRecorder. Попробуйте режим MP4 или Chrome/Edge.'
-      );
-      return;
-    }
-
     onArtifactChange(null);
     setJobError(null);
     setIsPreviewPlaying(false);
@@ -724,15 +716,12 @@ export function VideoStudioView({
     abortControllerRef.current = controller;
 
     try {
-      // Step 1: Strictly serial TTS synthesis with disk cache & inter-request pause
       const slideItems: Array<{
-        slide: CourseSlide;
         durationSec: number;
-        cues: SubtitleCue[];
         wavBytes: Uint8Array | null;
       }> = [];
 
-      if (options.audioSource === 'custom') {
+      if (!useBuiltInAudio && options.audioSource === 'custom') {
         const hasAnyCustom =
           Boolean(customAudio) ||
           selectedSlides.some((s) => Boolean(perSlideAudio[s.id]));
@@ -762,9 +751,7 @@ export function VideoStudioView({
               slideOverride.sampleRate
             );
             slideItems.push({
-              slide,
               durationSec: Math.max(1.5, slideOverride.durationSec),
-              cues: seg?.cues ?? [],
               wavBytes,
             });
           } else if (customAudio) {
@@ -779,9 +766,7 @@ export function VideoStudioView({
             );
             if (durationSec >= 0.2) {
               slideItems.push({
-                slide,
                 durationSec: Math.max(1.5, durationSec),
-                cues: seg?.cues ?? [],
                 wavBytes,
               });
             } else {
@@ -789,9 +774,7 @@ export function VideoStudioView({
                 ? Math.max(3, Math.min(4.5, seg.endSec - seg.startSec))
                 : 3.5;
               slideItems.push({
-                slide,
                 durationSec: fallbackDur,
-                cues: seg?.cues ?? [],
                 wavBytes: null,
               });
             }
@@ -800,9 +783,7 @@ export function VideoStudioView({
               ? Math.max(3, Math.min(4.5, seg.endSec - seg.startSec))
               : 3.5;
             slideItems.push({
-              slide,
               durationSec: fallbackDur,
-              cues: seg?.cues ?? [],
               wavBytes: null,
             });
           }
@@ -834,9 +815,7 @@ export function VideoStudioView({
 
           const wavBytes = base64ToUint8Array(clip.audioBase64);
           slideItems.push({
-            slide,
             durationSec: Math.max(1.5, clip.durationSec),
-            cues: seg?.cues ?? [],
             wavBytes,
           });
 
@@ -849,16 +828,14 @@ export function VideoStudioView({
           }
         }
         refreshDiskCache();
-      } else {
+      } else if (!useBuiltInAudio) {
         for (const slide of selectedSlides) {
           const seg = segments[slide.segmentIndex];
           const origDur = seg
             ? Math.max(3, Math.min(4.5, seg.endSec - seg.startSec))
             : 3.5;
           slideItems.push({
-            slide,
             durationSec: origDur,
-            cues: seg?.cues ?? [],
             wavBytes: null,
           });
         }
@@ -866,377 +843,84 @@ export function VideoStudioView({
 
       if (cancelRenderFlagRef.current) return;
 
-      // Build unified timeline & re-timed SRT
-      let timelineCursor = 0;
-      const timelineEntries = slideItems.map((item) => {
-        const startSec = timelineCursor;
-        const remapped = remapCuesToDuration(
-          item.cues,
-          item.durationSec,
-          startSec
-        );
-        const endSec = startSec + item.durationSec;
-        timelineCursor = endSec + SLIDE_GAP_SEC;
-        return {
-          ...item,
-          startSec,
-          endSec,
-          remappedCues: remapped,
-        };
-      });
-      const totalExportSec = Math.max(0.5, timelineCursor);
-      const allRemappedCues = timelineEntries.flatMap((e) => e.remappedCues);
-      const srtText = serializeSrt(allRemappedCues);
+      const mergedWavBytes = slideItems.some((item) => item.wavBytes)
+        ? prepareExportAudio(slideItems)
+        : undefined;
 
-      // Build combined master WAV if voiceover was generated
-      let wavUrl: string | null = null;
-      let mergedWavBytes: Uint8Array | null = null;
-      const wavBuffers = slideItems
-        .map((s) => s.wavBytes)
-        .filter((b): b is Uint8Array => b !== null);
-      if (wavBuffers.length > 0) {
-        mergedWavBytes = concatWavClips(wavBuffers, SLIDE_GAP_SEC);
-        const wavCopy = new Uint8Array(mergedWavBytes.byteLength);
-        wavCopy.set(mergedWavBytes);
-        wavUrl = URL.createObjectURL(
-          new Blob([wavCopy.buffer], { type: 'audio/wav' })
-        );
-      }
-
-      const renderFrameAtTime = (clampedElapsed: number) => {
-        const activeEntry =
-          timelineEntries.find(
-            (entry, idx) =>
-              clampedElapsed < entry.endSec + SLIDE_GAP_SEC ||
-              idx === timelineEntries.length - 1
-          ) ?? timelineEntries[timelineEntries.length - 1];
-
-        const localSlideProgress = Math.max(
-          0,
-          Math.min(
-            1,
-            (clampedElapsed - activeEntry.startSec) /
-              Math.max(0.1, activeEntry.durationSec)
-          )
-        );
-        const activeCue = findActiveCue(
-          activeEntry.remappedCues,
-          clampedElapsed
-        );
-
-        renderSlideFrame({
-          ctx,
-          width: canvasDims.width,
-          height: canvasDims.height,
-          slide: activeEntry.slide,
-          slideProgress: localSlideProgress,
-          slideDurationSec: activeEntry.durationSec,
-          courseProgress: clampedElapsed / totalExportSec,
-          activeCue,
+      setJobPhase('rendering');
+      setJobMessage('Подготовка видео на сервере…');
+      setJobProgressPct(48);
+      const start = await fetch('/api/video-jobs', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          slideIds: selectedSlides.map((slide) => slide.id),
+          resolution: options.resolution,
+          format: options.exportFormat,
           theme: options.theme,
           burnSubtitles: options.burnSubtitles,
           showProgressBar: options.showProgressBar,
-        });
-
-        return activeEntry;
-      };
-
-      // Step 2A: Optional Server-Side Frame-by-Frame MP4 Assembly (H.264 + AAC 192k)
-      if (useMp4) {
-        setJobPhase('rendering');
-        setJobMessage('Инициализация покадровой сборки MP4 (H.264 + AAC)…');
-        setJobProgressPct(48);
-
-        const fps = 30;
-        const startRes = await fetch('/api/mp4/start', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({
-            width: canvasDims.width,
-            height: canvasDims.height,
-            fps,
-          }),
-        });
-        const startJson = (await startRes.json()) as {
-          jobId?: string;
-          error?: string;
-        };
-        if (!startRes.ok || !startJson.jobId) {
-          throw new Error(
-            startJson.error || 'Не удалось запустить покадровую сборку MP4.'
-          );
-        }
-        const jobId = startJson.jobId;
-        const totalFrames = Math.max(1, Math.ceil(totalExportSec * fps));
-        const batchSize = 45;
-        let batch: string[] = [];
-        let batchStart = 0;
-
-        for (let frameIdx = 0; frameIdx < totalFrames; frameIdx++) {
-          if (cancelRenderFlagRef.current) return;
-          const tSec = Math.min(totalExportSec, frameIdx / fps);
-          const activeEntry = renderFrameAtTime(tSec);
-          batch.push(canvas.toDataURL('image/jpeg', 0.86));
-
-          if (batch.length >= batchSize || frameIdx === totalFrames - 1) {
-            const batchRes = await fetch(`/api/mp4/${jobId}/frames`, {
-              method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              signal: controller.signal,
-              body: JSON.stringify({ startIndex: batchStart, frames: batch }),
-            });
-            if (!batchRes.ok) {
-              const errJson = (await batchRes.json().catch(() => ({}))) as {
-                error?: string;
-              };
-              throw new Error(
-                errJson.error || 'Ошибка отправки кадров на сервер.'
-              );
-            }
-            batchStart = frameIdx + 1;
-            batch = [];
-
-            const pct = Math.round(48 + (frameIdx / totalFrames) * 42);
-            setJobProgressPct(Math.min(90, pct));
-            setJobMessage(
-              `Покадровый рендер MP4: кадр ${frameIdx + 1} / ${totalFrames} · ${activeEntry.slide.title}`
-            );
-            // Yield to browser paint loop
-            await new Promise((r) => window.setTimeout(r, 0));
-          }
-        }
-
-        setJobMessage('Кодирование H.264 + AAC 192k через ffmpeg…');
-        setJobProgressPct(93);
-
-        const audioBase64 = mergedWavBytes
-          ? uint8ArrayToBase64(mergedWavBytes)
-          : undefined;
-
-        const finRes = await fetch(`/api/mp4/${jobId}/finalize`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          signal: controller.signal,
-          body: JSON.stringify({ fps, audioBase64 }),
-        });
-        const finJson = (await finRes.json()) as {
-          downloadUrl?: string;
-          sizeBytes?: number;
-          error?: string;
-        };
-        if (!finRes.ok || !finJson.downloadUrl) {
-          throw new Error(finJson.error || 'Ошибка финализации MP4.');
-        }
-
-        const sizeMb = ((finJson.sizeBytes ?? 0) / (1024 * 1024)).toFixed(1);
-        const mp4FileName = `python-course-level1-${options.resolution}.mp4`;
-        onArtifactChange({
-          videoUrl: finJson.downloadUrl,
-          downloadUrl: finJson.downloadUrl,
-          fileName: mp4FileName,
-          isBlobUrl: false,
-          format: 'mp4',
-          videoSizeMb: sizeMb,
-          wavUrl,
-          srtText,
-          totalDurationSec: totalExportSec,
-          slideCount: selectedSlides.length,
-          createdAt: Date.now(),
-        });
-        setJobProgressPct(100);
-        setJobPhase('done');
-        setJobMessage('MP4 (H.264 + AAC) готов к просмотру и скачиванию.');
+          audio: useBuiltInAudio ? 'built-in' : 'prepared',
+          durations: slideItems.map((item) => item.durationSec),
+          wavBase64: mergedWavBytes && uint8ArrayToBase64(mergedWavBytes),
+        }),
+      });
+      const started = (await start.json()) as { id?: string; error?: string };
+      if (!start.ok || !started.id) throw new Error(started.error || 'Не удалось запустить сборку видео.');
+      const jobId = started.id;
+      if (controller.signal.aborted) {
+        void fetch(`/api/video-jobs/${jobId}`, { method: 'DELETE' }).catch(() => {});
         return;
       }
+      videoJobIdRef.current = jobId;
 
-      // Step 2B: Real-Time Browser WebM/MP4 MediaRecorder Export
-      setJobPhase('rendering');
-      setJobMessage('Сборка динамического HD-видео (.webm) с анимацией кода…');
-      setJobProgressPct(48);
-
-      const audioCtx = new AudioContext();
-      await audioCtx.resume();
-      const destNode = audioCtx.createMediaStreamDestination();
-
-      const decodedPairs: Array<{ startSec: number; buffer: AudioBuffer }> = [];
-      for (const entry of timelineEntries) {
-        if (entry.wavBytes) {
-          const copy = new Uint8Array(entry.wavBytes.byteLength);
-          copy.set(entry.wavBytes);
-          const audioBuf = await audioCtx.decodeAudioData(copy.buffer);
-          decodedPairs.push({ startSec: entry.startSec, buffer: audioBuf });
+      while (!controller.signal.aborted) {
+        const response = await fetch(`/api/video-jobs/${jobId}`, { signal: controller.signal });
+        const job = (await response.json()) as {
+          state?: 'rendering' | 'done' | 'error' | 'cancelled';
+          progress?: number;
+          slideTitle?: string;
+          error?: string;
+          result?: SavedExportItem & { srtText: string };
+        };
+        if (!response.ok || job.state === 'error' || job.state === 'cancelled') {
+          throw new Error(job.error || 'Сборка видео остановлена.');
         }
-      }
-
-      const canvasStream = canvas.captureStream(30);
-      const combinedTracks: MediaStreamTrack[] = [
-        ...canvasStream.getVideoTracks(),
-      ];
-      if (decodedPairs.length > 0) {
-        combinedTracks.push(...destNode.stream.getAudioTracks());
-      }
-      const combinedStream = new MediaStream(combinedTracks);
-
-      const picked = pickSupportedVideoMimeType();
-      const recorderOptions: MediaRecorderOptions = {
-        videoBitsPerSecond:
-          options.resolution === '1080p' ? 5_500_000 : 3_000_000,
-      };
-      if (picked.mimeType) {
-        recorderOptions.mimeType = picked.mimeType;
-      }
-      const recorder = new MediaRecorder(combinedStream, recorderOptions);
-      activeRecorderRef.current = recorder;
-
-      const recordedChunks: Blob[] = [];
-      let recorderError: string | null = null;
-      recorder.ondataavailable = (ev) => {
-        if (ev.data && ev.data.size > 0) {
-          recordedChunks.push(ev.data);
-        }
-      };
-      recorder.onerror = () => {
-        recorderError = 'Браузер прервал запись MediaRecorder.';
-      };
-
-      const finalMimeType = picked.mimeType || recorder.mimeType || 'video/webm';
-      const finalFormat: VideoExportFormat =
-        finalMimeType.includes('mp4') ? 'mp4' : picked.format;
-
-      const recordingDone = new Promise<Blob>((resolve) => {
-        recorder.onstop = () => {
-          resolve(new Blob(recordedChunks, { type: finalMimeType }));
-        };
-      });
-
-      recorder.start(250);
-
-      const audioBaseTime = audioCtx.currentTime + 0.08;
-      for (const pair of decodedPairs) {
-        const srcNode = audioCtx.createBufferSource();
-        srcNode.buffer = pair.buffer;
-        srcNode.connect(destNode);
-        srcNode.start(audioBaseTime + pair.startSec);
-      }
-
-      const renderStartMs = performance.now();
-
-      await new Promise<void>((resolve) => {
-        let finished = false;
-        let rafId = 0;
-        const finish = () => {
-          if (finished) return;
-          finished = true;
-          window.cancelAnimationFrame(rafId);
-          window.clearInterval(fallbackTimer);
-          resolve();
-        };
-
-        const stepFrame = () => {
-          if (finished) return;
-          if (cancelRenderFlagRef.current || recorderError) {
-            finish();
-            return;
-          }
-          const elapsedSec = (performance.now() - renderStartMs) / 1000;
-          const clampedElapsed = Math.min(elapsedSec, totalExportSec);
-          const activeEntry = renderFrameAtTime(clampedElapsed);
-
-          const renderPct = Math.round(
-            48 + (clampedElapsed / totalExportSec) * 51
-          );
-          setJobProgressPct(Math.min(99, renderPct));
-          setJobMessage(
-            `Запись видео: ${formatTimecode(clampedElapsed)} / ${formatTimecode(totalExportSec)} · ${activeEntry.slide.title}`
-          );
-
-          if (elapsedSec >= totalExportSec) {
-            finish();
-          }
-        };
-
-        const rafLoop = () => {
-          stepFrame();
-          if (!finished) {
-            rafId = window.requestAnimationFrame(rafLoop);
-          }
-        };
-
-        // Keep rendering & finish reliably even if browser throttles rAF in a background tab
-        const fallbackTimer = window.setInterval(stepFrame, 120);
-        rafId = window.requestAnimationFrame(rafLoop);
-      });
-
-      let videoBlob: Blob;
-      if (recorder.state !== 'inactive') {
-        recorder.stop();
-        videoBlob = await recordingDone;
-      } else {
-        videoBlob = new Blob(recordedChunks, { type: finalMimeType });
-      }
-      await audioCtx.close().catch(() => {});
-
-      if (cancelRenderFlagRef.current) return;
-      if (recorderError) {
-        throw new Error(recorderError);
-      }
-      if (videoBlob.size === 0) {
-        throw new Error(
-          'Запись завершилась с пустым файлом (0 байт). Попробуйте снова в активной вкладке браузера.'
-        );
-      }
-
-      const videoUrl = URL.createObjectURL(videoBlob);
-      const sizeMb = (videoBlob.size / (1024 * 1024)).toFixed(1);
-      const fileName = `python-course-level1-${options.resolution}.${finalFormat}`;
-
-      const initialArtifact: VideoExportArtifact = {
-        videoUrl,
-        downloadUrl: videoUrl,
-        fileName,
-        isBlobUrl: true,
-        format: finalFormat,
-        videoSizeMb: sizeMb,
-        wavUrl,
-        srtText,
-        totalDurationSec: totalExportSec,
-        slideCount: selectedSlides.length,
-        createdAt: Date.now(),
-      };
-      onArtifactChange(initialArtifact);
-      setJobProgressPct(100);
-      setJobPhase('done');
-      setJobMessage('Видео готово! Нажмите «Скачать видео» ниже.');
-
-      // Persist on server in background so it survives tab switches/reloads and has a direct HTTP download link
-      fetch(
-        `/api/exports?format=${finalFormat}&resolution=${options.resolution}&durationSec=${totalExportSec.toFixed(2)}&slideCount=${selectedSlides.length}`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': finalMimeType },
-          body: videoBlob,
-        }
-      )
-        .then((res) => (res.ok ? res.json() : null))
-        .then((saved: SavedExportItem | null) => {
-          if (!saved?.id) return;
-          refreshSavedExports();
+        if (job.result) {
+          const { result } = job;
+          const wavUrl = mergedWavBytes
+            ? URL.createObjectURL(new Blob([new Uint8Array(mergedWavBytes)], { type: 'audio/wav' }))
+            : null;
           onArtifactChange({
-            ...initialArtifact,
-            id: saved.id,
-            downloadUrl: saved.downloadUrl,
+            id: result.id,
+            videoUrl: result.previewUrl,
+            downloadUrl: result.downloadUrl,
+            fileName: result.fileName,
+            isBlobUrl: false,
+            format: result.format,
+            videoSizeMb: (result.sizeBytes / (1024 * 1024)).toFixed(1),
+            wavUrl,
+            srtText: result.srtText,
+            totalDurationSec: result.durationSec,
+            slideCount: result.slideCount,
+            createdAt: result.createdAt,
           });
-        })
-        .catch(() => {});
+          videoJobIdRef.current = null;
+          refreshSavedExports();
+          setJobProgressPct(100);
+          setJobPhase('done');
+          setJobMessage('Видео готово к просмотру и скачиванию.');
+          return;
+        }
+        setJobProgressPct(48 + Math.round((job.progress ?? 0) * 51));
+        setJobMessage(job.slideTitle ? `Сборка на сервере · ${job.slideTitle}` : 'Сборка на сервере…');
+        await sleepAbortable(1500, controller.signal);
+      }
     } catch (err) {
-      if (cancelRenderFlagRef.current) return;
+      if (controller.signal.aborted) return;
+      videoJobIdRef.current = null;
       setJobPhase('error');
-      setJobError(
-        err instanceof Error
-          ? err.message
-          : 'Произошла ошибка при генерации видео.'
-      );
+      setJobError(err instanceof Error ? err.message : 'Произошла ошибка при генерации видео.');
     }
   };
 
@@ -1314,7 +998,7 @@ export function VideoStudioView({
                   : `Сцена: ${previewSlide.topicNumber === 0 ? 'Вступление' : previewSlide.topicNumber === 11 ? 'Заключение' : `${previewSlide.topicNumber}.${previewSlide.slideIndexInTopic}`} — ${previewSlide.title}`}
               </span>
               <span className="font-mono tabular-nums">
-                {canvasDims.width}×{canvasDims.height} · 30 fps
+                {outputDims.width}×{outputDims.height} · 30 fps
               </span>
             </div>
 
@@ -1407,6 +1091,7 @@ export function VideoStudioView({
                 <button
                   type="button"
                   onClick={handleGenerateVideo}
+                  disabled={options.exportFormat === 'mp4' && !ffmpegAvailable}
                   data-testid="generate-video-btn"
                   className="inline-flex h-11 flex-1 items-center justify-center gap-2 rounded-xl bg-[var(--nb-btn-bg)] px-5 text-sm font-semibold text-white transition-opacity hover:opacity-90 whitespace-nowrap"
                 >
@@ -1415,9 +1100,7 @@ export function VideoStudioView({
                       <Film className="h-4 w-4" aria-hidden="true" />
                       <span>
                         Собрать видео (
-                        {options.exportFormat === 'mp4' && ffmpegAvailable
-                          ? 'MP4'
-                          : 'WebM'}
+                        {options.exportFormat === 'mp4' ? 'MP4' : 'WebM'}
                         )
                       </span>
                     </>
@@ -1426,9 +1109,7 @@ export function VideoStudioView({
                       <Play className="h-4 w-4" aria-hidden="true" />
                       <span>
                         Собрать без звука (
-                        {options.exportFormat === 'mp4' && ffmpegAvailable
-                          ? 'MP4'
-                          : 'WebM'}
+                        {options.exportFormat === 'mp4' ? 'MP4' : 'WebM'}
                         )
                       </span>
                     </>
@@ -2147,14 +1828,14 @@ export function VideoStudioView({
                     : 'border-[var(--nb-line)] bg-[var(--nb-bg)] text-[var(--nb-ink)]'
                 }`}
               >
-                WebM (в браузере)
+                WebM (VP9 + Opus)
               </button>
               <button
                 type="button"
                 disabled={isBusy || !ffmpegAvailable}
                 title={
                   ffmpegAvailable
-                    ? 'Покадровая серверная сборка H.264 + AAC 192k через ffmpeg'
+                    ? 'Серверная сборка H.264 + AAC 320 кбит/с'
                     : 'ffmpeg недоступен на сервере'
                 }
                 onClick={() =>
@@ -2171,7 +1852,7 @@ export function VideoStudioView({
             </div>
 
             <div className="grid grid-cols-2 gap-2">
-              {(['720p', '1080p'] as VideoResolution[]).map((res) => (
+              {(Object.keys(VIDEO_RESOLUTIONS) as VideoResolution[]).map((res) => (
                 <button
                   key={res}
                   type="button"
@@ -2185,7 +1866,7 @@ export function VideoStudioView({
                       : 'border-[var(--nb-line)] bg-[var(--nb-bg)] text-[var(--nb-ink)]'
                   }`}
                 >
-                  {res === '1080p' ? '1920×1080 Full HD' : '1280×720 HD'}
+                  {VIDEO_RESOLUTIONS[res].label}
                 </button>
               ))}
             </div>

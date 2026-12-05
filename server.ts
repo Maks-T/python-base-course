@@ -1,14 +1,18 @@
 import 'dotenv/config';
 import crypto from 'node:crypto';
-import { spawn, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { GoogleGenAI } from '@google/genai';
 import { applyPronunciationDictionary } from './src/utils/pronunciation.ts';
 import { inspectWav } from './src/utils/wav.ts';
+import { COURSE_SLIDES } from './src/data/courseData.ts';
+import { VIDEO_RESOLUTIONS } from './src/data/videoProfiles.ts';
+import { renderCourseVideo, type RenderOptions } from './src/server/videoRenderer.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 3000;
@@ -16,42 +20,31 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 
 const TTS_CACHE_DIR = path.resolve(__dirname, '.tts-cache');
 const TTS_INDEX_PATH = path.resolve(TTS_CACHE_DIR, 'index.json');
-const MP4_JOBS_DIR = path.resolve(__dirname, '.mp4-jobs');
 const EXPORTS_DIR = path.resolve(__dirname, '.video-exports');
 const EXPORTS_INDEX_PATH = path.resolve(EXPORTS_DIR, 'index.json');
 const DICTIONARY_VERSION = 'v1';
 
 fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
-fs.mkdirSync(MP4_JOBS_DIR, { recursive: true });
 fs.mkdirSync(EXPORTS_DIR, { recursive: true });
 
 // Check once at startup whether ffmpeg with libx264 is available
-const FFMPEG_AVAILABLE = (() => {
+const ffmpegEncoders = (() => {
   try {
     const check = spawnSync('ffmpeg', ['-encoders'], {
       shell: false,
       encoding: 'utf8',
       timeout: 4000,
     });
-    if (check.status !== 0) return false;
-    const out = `${check.stdout ?? ''}${check.stderr ?? ''}`;
-    return out.includes('libx264') && out.includes('aac');
+    return check.status === 0 ? check.stdout : '';
   } catch {
-    return false;
+    return '';
   }
 })();
+const FFMPEG_AVAILABLE = ffmpegEncoders.includes('libx264') && ffmpegEncoders.includes('aac');
+const WEBM_AVAILABLE = ffmpegEncoders.includes('libvpx-vp9') && ffmpegEncoders.includes('libopus');
 
-// Dedicated module-scope TTS client using v1beta as required by Gemini 3.8 TTS
-// (SDK >= 3.0 defaults to v1 which rejects speechMetadata/speechConfig).
-const ttsAi = new GoogleGenAI({
-  apiKey: process.env.GEMINI_API_KEY,
-  apiVersion: 'v1beta',
-  httpOptions: {
-    headers: {
-      'User-Agent': 'aistudio-build',
-    },
-  },
-});
+// Initialize the Gemini client only when a speech request needs it.
+let ttsAi: GoogleGenAI | undefined;
 
 const ALLOWED_VOICES = new Set(['Charon', 'Puck', 'Kore', 'Fenrir', 'Zephyr']);
 const ALLOWED_MODELS = new Set([
@@ -222,6 +215,11 @@ async function generateSpeechWithBackoff(params: {
 }): Promise<{ audioBase64: string; retries: number; usedModel: string }> {
   let lastError: unknown;
   let activeModel = params.model;
+  const client = ttsAi ??= new GoogleGenAI({
+    apiKey: process.env.GEMINI_API_KEY,
+    apiVersion: 'v1beta',
+    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+  });
   const maxAttempts = 12;
 
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
@@ -230,7 +228,7 @@ async function generateSpeechWithBackoff(params: {
     }
 
     try {
-      const response = await ttsAi.models.generateContent({
+      const response = await client.models.generateContent({
         model: activeModel,
         contents: [
           {
@@ -343,24 +341,6 @@ function formatGeminiError(err: unknown): { status: number; message: string } {
   };
 }
 
-// Cleanup old MP4 job directories (> 60 minutes)
-function cleanupOldMp4Jobs(): void {
-  try {
-    const now = Date.now();
-    const entries = fs.readdirSync(MP4_JOBS_DIR, { withFileTypes: true });
-    for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
-      const dirPath = safeResolveWithin(MP4_JOBS_DIR, entry.name);
-      const stat = fs.statSync(dirPath);
-      if (now - stat.mtimeMs > 60 * 60 * 1000) {
-        fs.rmSync(dirPath, { recursive: true, force: true });
-      }
-    }
-  } catch {
-    // ignore cleanup errors
-  }
-}
-
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -415,33 +395,29 @@ function formatStoredExport(item: StoredVideoExportMeta) {
   };
 }
 
-function runFfmpeg(args: string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn('ffmpeg', args, {
-      shell: false,
-      stdio: ['ignore', 'ignore', 'pipe'],
-    });
-    let stderr = '';
-    proc.stderr.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
-      if (stderr.length > 4000) {
-        stderr = stderr.slice(-4000);
-      }
-    });
-    proc.on('error', (err) => reject(err));
-    proc.on('close', (code) => {
-      if (code === 0) {
-        resolve();
-      } else {
-        reject(new Error(`ffmpeg завершился с кодом ${code}: ${stderr.slice(-400)}`));
-      }
-    });
-  });
+function registerExport(entry: StoredVideoExportMeta) {
+  const existing = loadExportsIndex();
+  const updated = [entry, ...existing].slice(0, 12);
+  saveExportsIndex(updated);
+  for (const old of existing.slice(11)) {
+    fs.rmSync(safeResolveWithin(EXPORTS_DIR, `${old.id}.${old.format}`), { force: true });
+  }
+  return formatStoredExport(entry);
+}
+
+interface VideoJob {
+  controller: AbortController;
+  state: 'rendering' | 'done' | 'error' | 'cancelled';
+  progress: number;
+  slideTitle?: string;
+  error?: string;
+  result?: ReturnType<typeof formatStoredExport> & { srtText: string };
 }
 
 async function startServer(): Promise<void> {
   const app = express();
-  app.use('/api/mp4', express.json({ limit: '50mb' }));
+  const videoJobs = new Map<string, VideoJob>();
+  app.use('/api/video-jobs', express.json({ limit: '100mb' }));
   app.use(express.json({ limit: '2mb' }));
 
   app.get('/api/tts/status', (_req, res) => {
@@ -616,175 +592,121 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // --- Optional Server-Side Frame-by-Frame MP4 Assembly (H.264 + AAC 192k) ---
-  app.post('/api/mp4/start', (req, res) => {
-    if (!FFMPEG_AVAILABLE) {
-      res.status(501).json({
-        error: 'Сборка MP4 недоступна: на сервере не найден ffmpeg с libx264 и aac.',
-      });
+  app.post('/api/video-jobs', (req, res) => {
+    const body = req.body;
+    if (!body || !Array.isArray(body.slideIds) || !body.slideIds.length ||
+        body.slideIds.length > COURSE_SLIDES.length ||
+        new Set(body.slideIds).size !== body.slideIds.length ||
+        !Object.hasOwn(VIDEO_RESOLUTIONS, body.resolution) ||
+        !['mp4', 'webm'].includes(body.format) ||
+        !['dark', 'light'].includes(body.theme)) {
+      res.status(400).json({ error: 'Некорректные параметры видео.' });
       return;
     }
-    cleanupOldMp4Jobs();
-    const jobId = crypto.randomUUID();
-    const jobDir = safeResolveWithin(MP4_JOBS_DIR, jobId);
-    fs.mkdirSync(jobDir, { recursive: true });
-    res.json({ jobId });
-  });
-
-  app.post('/api/mp4/:jobId/frames', (req, res) => {
-    try {
-      const { jobId } = req.params;
-      if (!UUID_REGEX.test(jobId)) {
-        res.status(400).json({ error: 'Некорректный идентификатор задачи.' });
-        return;
-      }
-      const jobDir = safeResolveWithin(MP4_JOBS_DIR, jobId);
-      if (!fs.existsSync(jobDir)) {
-        res.status(404).json({ error: 'Задача сборки не найдена.' });
-        return;
-      }
-
-      const body = req.body as { startIndex?: unknown; frames?: unknown };
-      const startIndex = Number(body.startIndex);
-      const frames = Array.isArray(body.frames) ? body.frames : [];
-      if (
-        !Number.isInteger(startIndex) ||
-        startIndex < 0 ||
-        startIndex > 200_000 ||
-        frames.length === 0 ||
-        frames.length > 120
-      ) {
-        res.status(400).json({ error: 'Некорректный пакет кадров.' });
-        return;
-      }
-
-      for (let i = 0; i < frames.length; i++) {
-        const raw = frames[i];
-        if (typeof raw !== 'string') {
-          res.status(400).json({ error: 'Кадр должен быть строкой base64.' });
-          return;
-        }
-        const commaIdx = raw.indexOf(',');
-        const b64 = commaIdx >= 0 ? raw.slice(commaIdx + 1) : raw;
-        const frameNum = String(startIndex + i + 1).padStart(6, '0');
-        const framePath = safeResolveWithin(jobDir, `frame_${frameNum}.jpg`);
-        fs.writeFileSync(framePath, Buffer.from(b64, 'base64'));
-      }
-
-      res.json({ written: frames.length });
-    } catch (err) {
-      res.status(500).json({
-        error: err instanceof Error ? err.message : 'Ошибка записи кадров.',
-      });
+    const slides = COURSE_SLIDES.filter((slide) => body.slideIds.includes(slide.id));
+    if (slides.length !== body.slideIds.length) {
+      res.status(400).json({ error: 'Слайды не найдены.' });
+      return;
     }
-  });
+    if ((body.format === 'mp4' && !FFMPEG_AVAILABLE) ||
+        (body.format === 'webm' && !WEBM_AVAILABLE)) {
+      res.status(501).json({ error: 'В FFmpeg отсутствуют кодеки для выбранного формата.' });
+      return;
+    }
+    if ([...videoJobs.values()].some((job) => job.state === 'rendering')) {
+      res.status(409).json({ error: 'Сервер уже собирает видео. Дождитесь завершения экспорта.' });
+      return;
+    }
+    if (body.audio !== 'built-in' && (
+      !Array.isArray(body.durations) || body.durations.length !== slides.length ||
+      body.slideIds.some((id: string, index: number) => id !== slides[index].id) ||
+      body.durations.some((seconds: number) => !Number.isFinite(seconds) || seconds <= 0 || seconds > 1800) ||
+      body.durations.reduce((sum: number, seconds: number) => sum + seconds, 0) > 3600 ||
+      (body.wavBase64 !== undefined && typeof body.wavBase64 !== 'string')
+    )) {
+      res.status(400).json({ error: 'Некорректные параметры аудио.' });
+      return;
+    }
 
-  app.post('/api/mp4/:jobId/finalize', async (req, res) => {
-    try {
-      if (!FFMPEG_AVAILABLE) {
-        res.status(501).json({ error: 'ffmpeg недоступен.' });
-        return;
-      }
-      const { jobId } = req.params;
-      if (!UUID_REGEX.test(jobId)) {
-        res.status(400).json({ error: 'Некорректный идентификатор задачи.' });
-        return;
-      }
-      const jobDir = safeResolveWithin(MP4_JOBS_DIR, jobId);
-      if (!fs.existsSync(jobDir)) {
-        res.status(404).json({ error: 'Задача сборки не найдена.' });
-        return;
-      }
+    const { resolution, format, theme } = body as Pick<RenderOptions, 'resolution' | 'format' | 'theme'>;
+    const id = crypto.randomUUID();
+    const output = safeResolveWithin(EXPORTS_DIR, `${id}.${format}`);
+    const job: VideoJob = { controller: new AbortController(), state: 'rendering', progress: 0 };
+    if (videoJobs.size >= 12) {
+      const oldest = videoJobs.keys().next().value;
+      if (oldest) videoJobs.delete(oldest);
+    }
+    videoJobs.set(id, job);
+    res.status(202).json({ id });
 
-      const body = req.body as { fps?: unknown; audioBase64?: unknown };
-      const fps = Math.max(10, Math.min(60, Math.round(Number(body.fps) || 30)));
-      const audioBase64 =
-        typeof body.audioBase64 === 'string' && body.audioBase64.length > 0
-          ? body.audioBase64
-          : null;
+    void (async () => {
+      let audioDir: string | undefined;
+      try {
+        let audio: RenderOptions['audio'] = { kind: 'built-in' };
+        if (body.audio !== 'built-in') {
+          let wavPath: string | undefined;
+          if (body.wavBase64) {
+            const bytes = Buffer.from(body.wavBase64, 'base64');
+            inspectWav(bytes);
+            audioDir = await fs.promises.mkdtemp(path.join(tmpdir(), 'course-audio-'));
+            wavPath = path.join(audioDir, 'voice.wav');
+            await fs.promises.writeFile(wavPath, bytes);
+          }
+          audio = { kind: 'prepared', wavPath, durations: body.durations };
+        }
 
-      const framePattern = safeResolveWithin(jobDir, 'frame_%06d.jpg');
-      const outputMp4 = safeResolveWithin(jobDir, 'output.mp4');
-      const audioPath = safeResolveWithin(jobDir, 'audio.wav');
-
-      const ffmpegArgs: string[] = [
-        '-y',
-        '-framerate',
-        String(fps),
-        '-i',
-        framePattern,
-      ];
-
-      if (audioBase64) {
-        fs.writeFileSync(audioPath, Buffer.from(audioBase64, 'base64'));
-        ffmpegArgs.push('-i', audioPath);
-      }
-
-      ffmpegArgs.push(
-        '-c:v',
-        'libx264',
-        '-pix_fmt',
-        'yuv420p',
-        '-preset',
-        'fast',
-        '-crf',
-        '18'
-      );
-
-      if (audioBase64) {
-        ffmpegArgs.push('-c:a', 'aac', '-b:a', '192k', '-shortest');
-      } else {
-        ffmpegArgs.push('-an');
-      }
-
-      ffmpegArgs.push('-movflags', '+faststart', outputMp4);
-
-      await runFfmpeg(ffmpegArgs);
-
-      // Remove temporary JPG frames and temp audio after successful encode
-      const files = fs.readdirSync(jobDir);
-      for (const file of files) {
-        if (file !== 'output.mp4') {
-          fs.rmSync(safeResolveWithin(jobDir, file), { force: true });
+        const rendered = await renderCourseVideo({
+          slides, resolution, format, theme, output, audio,
+          burnSubtitles: body.burnSubtitles === true,
+          showProgressBar: body.showProgressBar === true,
+          signal: job.controller.signal,
+          onProgress(fraction, slide) {
+            job.progress = fraction;
+            job.slideTitle = slide.title;
+          },
+        });
+        const stat = await fs.promises.stat(output);
+        job.controller.signal.throwIfAborted();
+        job.result = {
+          ...registerExport({
+            id, fileName: `python-course-level1-${resolution}.${format}`,
+            format, mimeType: `video/${format}`, sizeBytes: stat.size,
+            durationSec: rendered.durationSec, slideCount: rendered.slideCount, createdAt: Date.now(),
+          }),
+          srtText: rendered.srtText,
+        };
+        job.state = 'done';
+      } catch (error) {
+        await fs.promises.rm(output, { force: true }).catch(console.error);
+        job.state = job.controller.signal.aborted ? 'cancelled' : 'error';
+        job.error = error instanceof Error ? error.message : 'Ошибка сборки видео.';
+      } finally {
+        if (audioDir) {
+          await fs.promises.rm(audioDir, { recursive: true, force: true }).catch(console.error);
         }
       }
-
-      const stat = fs.statSync(outputMp4);
-      res.json({
-        downloadUrl: `/api/mp4/${jobId}/download`,
-        sizeBytes: stat.size,
-      });
-    } catch (err) {
-      res.status(500).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : 'Ошибка финальной сборки MP4 через ffmpeg.',
-      });
-    }
+    })();
   });
 
-  app.get('/api/mp4/:jobId/download', (req, res) => {
-    try {
-      const { jobId } = req.params;
-      if (!UUID_REGEX.test(jobId)) {
-        res.status(400).send('Invalid job ID');
-        return;
-      }
-      const outputMp4 = safeResolveWithin(MP4_JOBS_DIR, jobId, 'output.mp4');
-      if (!fs.existsSync(outputMp4)) {
-        res.status(404).send('MP4 not found');
-        return;
-      }
-      res.setHeader('Content-Type', 'video/mp4');
-      res.setHeader(
-        'Content-Disposition',
-        'attachment; filename="python-course-level1.mp4"'
-      );
-      fs.createReadStream(outputMp4).pipe(res);
-    } catch {
-      res.status(400).send('Invalid request');
+  app.get('/api/video-jobs/:id', (req, res) => {
+    const job = videoJobs.get(req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Задача сборки не найдена.' });
+      return;
     }
+    const { state, progress, slideTitle, error, result } = job;
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ state, progress, slideTitle, error, result });
+  });
+
+  app.delete('/api/video-jobs/:id', (req, res) => {
+    const job = videoJobs.get(req.params.id);
+    if (!job) {
+      res.status(404).json({ error: 'Задача сборки не найдена.' });
+      return;
+    }
+    if (job.state === 'rendering') job.controller.abort();
+    res.sendStatus(204);
   });
 
   // --- Persistent Video Exports (allows reliable HTTP download + survives tab switches/reloads) ---
@@ -858,20 +780,7 @@ async function startServer(): Promise<void> {
           slideCount,
           createdAt: Date.now(),
         };
-        const existing = loadExportsIndex();
-        const updated = [entry, ...existing].slice(0, 12);
-        const keptIds = new Set(updated.map((e) => e.id));
-        for (const old of existing) {
-          if (!keptIds.has(old.id)) {
-            const oldPath = safeResolveWithin(
-              EXPORTS_DIR,
-              `${old.id}.${old.format}`
-            );
-            fs.rmSync(oldPath, { force: true });
-          }
-        }
-        saveExportsIndex(updated);
-        res.json(formatStoredExport(entry));
+        res.json(registerExport(entry));
       });
     });
   });

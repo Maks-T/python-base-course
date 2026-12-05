@@ -1,4 +1,4 @@
-import { remapCuesToDuration } from '../utils/srt';
+import { remapCuesToDuration } from '../utils/srt.ts';
 import type {
   CourseSlide,
   SlideAudioRange,

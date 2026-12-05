@@ -1,3 +1,5 @@
+import type { VideoResolution } from '../data/videoProfiles';
+
 export interface SubtitleCue {
   id: number;
   startSec: number;
@@ -142,7 +144,7 @@ export interface GeneratedAudioClip {
   cached?: boolean;
 }
 
-export type VideoResolution = '1080p' | '720p';
+export type { VideoResolution } from '../data/videoProfiles';
 export type VideoScope = 'current' | 'demo3' | 'topic' | 'full';
 export type VideoExportFormat = 'webm' | 'mp4';
 export type AudioSourceMode = 'tts' | 'custom' | 'none';
