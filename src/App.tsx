@@ -27,6 +27,7 @@ import type {
   CustomAudioTrack,
   SlideSegment,
   SubtitleCue,
+  VideoExportArtifact,
   VoiceName,
 } from './types/course';
 
@@ -84,6 +85,32 @@ export default function App() {
   const [customAudioError, setCustomAudioError] = useState<string | null>(null);
   const customAudioElRef = useRef<HTMLAudioElement | null>(null);
   const customAudioUrlRef = useRef<string | null>(null);
+
+  // Persist last exported video across navigation tabs inside the app
+  const [lastVideoArtifact, setLastVideoArtifact] =
+    useState<VideoExportArtifact | null>(null);
+  const lastVideoArtifactRef = useRef<VideoExportArtifact | null>(null);
+
+  const handleVideoArtifactChange = useCallback(
+    (next: VideoExportArtifact | null) => {
+      const prev = lastVideoArtifactRef.current;
+      if (prev && prev !== next) {
+        if (
+          prev.isBlobUrl &&
+          prev.videoUrl &&
+          prev.videoUrl !== next?.videoUrl
+        ) {
+          URL.revokeObjectURL(prev.videoUrl);
+        }
+        if (prev.wavUrl && prev.wavUrl !== next?.wavUrl) {
+          URL.revokeObjectURL(prev.wavUrl);
+        }
+      }
+      lastVideoArtifactRef.current = next;
+      setLastVideoArtifact(next);
+    },
+    []
+  );
 
   // Apply theme to <html>
   useEffect(() => {
@@ -318,6 +345,15 @@ export default function App() {
       if (customAudioUrlRef.current) {
         URL.revokeObjectURL(customAudioUrlRef.current);
         customAudioUrlRef.current = null;
+      }
+      const prevArt = lastVideoArtifactRef.current;
+      if (prevArt) {
+        if (prevArt.isBlobUrl && prevArt.videoUrl) {
+          URL.revokeObjectURL(prevArt.videoUrl);
+        }
+        if (prevArt.wavUrl) {
+          URL.revokeObjectURL(prevArt.wavUrl);
+        }
       }
     };
   }, []);
@@ -715,6 +751,8 @@ export default function App() {
             onUploadCustomAudio={handleUploadCustomAudio}
             onClearCustomAudio={handleClearCustomAudio}
             onRestoreBuiltInAudio={() => loadBuiltInCourseAudio()}
+            artifact={lastVideoArtifact}
+            onArtifactChange={handleVideoArtifactChange}
           />
         )}
 

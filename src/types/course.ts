@@ -181,3 +181,31 @@ export interface VideoExportOptions {
   useVoiceover: boolean;
   includeNaturalBreaths: boolean;
 }
+
+export interface VideoExportArtifact {
+  id?: string;
+  videoUrl: string;
+  downloadUrl: string;
+  fileName: string;
+  isBlobUrl: boolean;
+  format: VideoExportFormat;
+  videoSizeMb: string;
+  wavUrl: string | null;
+  srtText: string;
+  totalDurationSec: number;
+  slideCount: number;
+  createdAt: number;
+}
+
+export interface SavedExportItem {
+  id: string;
+  fileName: string;
+  format: VideoExportFormat;
+  mimeType: string;
+  sizeBytes: number;
+  durationSec: number;
+  slideCount: number;
+  createdAt: number;
+  downloadUrl: string;
+  previewUrl: string;
+}

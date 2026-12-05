@@ -17,10 +17,13 @@ const IS_PROD = process.env.NODE_ENV === 'production';
 const TTS_CACHE_DIR = path.resolve(__dirname, '.tts-cache');
 const TTS_INDEX_PATH = path.resolve(TTS_CACHE_DIR, 'index.json');
 const MP4_JOBS_DIR = path.resolve(__dirname, '.mp4-jobs');
+const EXPORTS_DIR = path.resolve(__dirname, '.video-exports');
+const EXPORTS_INDEX_PATH = path.resolve(EXPORTS_DIR, 'index.json');
 const DICTIONARY_VERSION = 'v1';
 
 fs.mkdirSync(TTS_CACHE_DIR, { recursive: true });
 fs.mkdirSync(MP4_JOBS_DIR, { recursive: true });
+fs.mkdirSync(EXPORTS_DIR, { recursive: true });
 
 // Check once at startup whether ffmpeg with libx264 is available
 const FFMPEG_AVAILABLE = (() => {
@@ -360,6 +363,57 @@ function cleanupOldMp4Jobs(): void {
 
 const UUID_REGEX =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+interface StoredVideoExportMeta {
+  id: string;
+  fileName: string;
+  format: 'webm' | 'mp4';
+  mimeType: string;
+  sizeBytes: number;
+  durationSec: number;
+  slideCount: number;
+  createdAt: number;
+}
+
+function loadExportsIndex(): StoredVideoExportMeta[] {
+  try {
+    if (fs.existsSync(EXPORTS_INDEX_PATH)) {
+      const parsed = JSON.parse(
+        fs.readFileSync(EXPORTS_INDEX_PATH, 'utf8')
+      ) as StoredVideoExportMeta[];
+      if (Array.isArray(parsed)) {
+        return parsed.filter((item) => {
+          if (!item || !UUID_REGEX.test(item.id)) return false;
+          const filePath = safeResolveWithin(
+            EXPORTS_DIR,
+            `${item.id}.${item.format}`
+          );
+          return fs.existsSync(filePath);
+        });
+      }
+    }
+  } catch {
+    // ignore corrupted index
+  }
+  return [];
+}
+
+function saveExportsIndex(items: StoredVideoExportMeta[]): void {
+  const tmpPath = safeResolveWithin(
+    EXPORTS_DIR,
+    `index.${process.pid}.tmp`
+  );
+  fs.writeFileSync(tmpPath, JSON.stringify(items, null, 2), 'utf8');
+  fs.renameSync(tmpPath, EXPORTS_INDEX_PATH);
+}
+
+function formatStoredExport(item: StoredVideoExportMeta) {
+  return {
+    ...item,
+    downloadUrl: `/api/exports/${item.id}/download`,
+    previewUrl: `/api/exports/${item.id}/stream`,
+  };
+}
 
 function runFfmpeg(args: string[]): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -730,6 +784,170 @@ async function startServer(): Promise<void> {
       fs.createReadStream(outputMp4).pipe(res);
     } catch {
       res.status(400).send('Invalid request');
+    }
+  });
+
+  // --- Persistent Video Exports (allows reliable HTTP download + survives tab switches/reloads) ---
+  app.get('/api/exports', (_req, res) => {
+    const items = loadExportsIndex()
+      .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, 12);
+    res.json({ items: items.map(formatStoredExport) });
+  });
+
+  app.post('/api/exports', (req, res) => {
+    const rawFormat = req.query.format === 'mp4' ? 'mp4' : 'webm';
+    const rawMime =
+      typeof req.headers['content-type'] === 'string' &&
+      req.headers['content-type'].startsWith('video/')
+        ? req.headers['content-type'].split(';')[0].trim()
+        : rawFormat === 'mp4'
+          ? 'video/mp4'
+          : 'video/webm';
+    const durationSec = Math.max(0, Number(req.query.durationSec) || 0);
+    const slideCount = Math.max(1, Math.round(Number(req.query.slideCount) || 1));
+    const resolution = req.query.resolution === '1080p' ? '1080p' : '720p';
+    const id = crypto.randomUUID();
+    const fileName = `python-course-level1-${resolution}.${rawFormat}`;
+    const targetPath = safeResolveWithin(EXPORTS_DIR, `${id}.${rawFormat}`);
+
+    const MAX_BYTES = 500 * 1024 * 1024; // 500 MB
+    let receivedBytes = 0;
+    let aborted = false;
+    const outStream = fs.createWriteStream(targetPath);
+
+    req.on('data', (chunk: Buffer) => {
+      if (aborted) return;
+      receivedBytes += chunk.length;
+      if (receivedBytes > MAX_BYTES) {
+        aborted = true;
+        outStream.destroy();
+        fs.rmSync(targetPath, { force: true });
+        if (!res.headersSent) {
+          res.status(413).json({ error: 'Видеофайл превышает лимит 500 МБ.' });
+        }
+        return;
+      }
+      if (!outStream.write(chunk)) {
+        req.pause();
+        outStream.once('drain', () => req.resume());
+      }
+    });
+
+    req.on('error', () => {
+      aborted = true;
+      outStream.destroy();
+      fs.rmSync(targetPath, { force: true });
+    });
+
+    req.on('end', () => {
+      if (aborted) return;
+      outStream.end(() => {
+        if (receivedBytes === 0) {
+          fs.rmSync(targetPath, { force: true });
+          res.status(400).json({ error: 'Получен пустой видеофайл.' });
+          return;
+        }
+        const entry: StoredVideoExportMeta = {
+          id,
+          fileName,
+          format: rawFormat,
+          mimeType: rawMime,
+          sizeBytes: receivedBytes,
+          durationSec,
+          slideCount,
+          createdAt: Date.now(),
+        };
+        const existing = loadExportsIndex();
+        const updated = [entry, ...existing].slice(0, 12);
+        const keptIds = new Set(updated.map((e) => e.id));
+        for (const old of existing) {
+          if (!keptIds.has(old.id)) {
+            const oldPath = safeResolveWithin(
+              EXPORTS_DIR,
+              `${old.id}.${old.format}`
+            );
+            fs.rmSync(oldPath, { force: true });
+          }
+        }
+        saveExportsIndex(updated);
+        res.json(formatStoredExport(entry));
+      });
+    });
+  });
+
+  app.get('/api/exports/:id/download', (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!UUID_REGEX.test(id)) {
+        res.status(400).send('Invalid export ID');
+        return;
+      }
+      const meta = loadExportsIndex().find((item) => item.id === id);
+      if (!meta) {
+        res.status(404).send('Video export not found');
+        return;
+      }
+      const filePath = safeResolveWithin(EXPORTS_DIR, `${meta.id}.${meta.format}`);
+      if (!fs.existsSync(filePath)) {
+        res.status(404).send('Video file not found');
+        return;
+      }
+      res.setHeader('Content-Type', meta.mimeType);
+      res.setHeader(
+        'Content-Disposition',
+        `attachment; filename="${meta.fileName}"`
+      );
+      res.setHeader('Content-Length', String(fs.statSync(filePath).size));
+      fs.createReadStream(filePath).pipe(res);
+    } catch {
+      res.status(400).send('Invalid request');
+    }
+  });
+
+  app.get('/api/exports/:id/stream', (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!UUID_REGEX.test(id)) {
+        res.status(400).send('Invalid export ID');
+        return;
+      }
+      const meta = loadExportsIndex().find((item) => item.id === id);
+      if (!meta) {
+        res.status(404).send('Video export not found');
+        return;
+      }
+      const filePath = safeResolveWithin(EXPORTS_DIR, `${meta.id}.${meta.format}`);
+      if (!fs.existsSync(filePath)) {
+        res.status(404).send('Video file not found');
+        return;
+      }
+      res.sendFile(filePath);
+    } catch {
+      res.status(400).send('Invalid request');
+    }
+  });
+
+  app.delete('/api/exports/:id', (req, res) => {
+    try {
+      const { id } = req.params;
+      if (!UUID_REGEX.test(id)) {
+        res.status(400).json({ error: 'Invalid export ID' });
+        return;
+      }
+      const existing = loadExportsIndex();
+      const target = existing.find((item) => item.id === id);
+      if (target) {
+        const filePath = safeResolveWithin(
+          EXPORTS_DIR,
+          `${target.id}.${target.format}`
+        );
+        fs.rmSync(filePath, { force: true });
+        saveExportsIndex(existing.filter((item) => item.id !== id));
+      }
+      res.json({ ok: true });
+    } catch {
+      res.status(400).json({ error: 'Failed to delete export' });
     }
   });
 

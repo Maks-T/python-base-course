@@ -11,6 +11,7 @@ import {
   Play,
   RefreshCw,
   Square,
+  Trash2,
   Upload,
   Volume2,
   X,
@@ -41,9 +42,11 @@ import type {
   AudioSourceMode,
   CourseSlide,
   CustomAudioTrack,
+  SavedExportItem,
   SlideSegment,
   SubtitleCue,
   TtsModel,
+  VideoExportArtifact,
   VideoExportFormat,
   VideoExportOptions,
   VideoResolution,
@@ -66,17 +69,8 @@ interface VideoStudioViewProps {
   onUploadCustomAudio: (file: File) => void;
   onClearCustomAudio: () => void;
   onRestoreBuiltInAudio?: () => void;
-}
-
-interface ExportArtifact {
-  videoUrl: string;
-  isBlobUrl: boolean;
-  format: VideoExportFormat;
-  videoSizeMb: string;
-  wavUrl: string | null;
-  srtText: string;
-  totalDurationSec: number;
-  slideCount: number;
+  artifact: VideoExportArtifact | null;
+  onArtifactChange: (next: VideoExportArtifact | null) => void;
 }
 
 const SLIDE_GAP_SEC = 0.55;
@@ -90,17 +84,34 @@ const PILOT_QUICK_JUMPS: Array<{ label: string; slideId: string }> = [
   { label: '8.4 Робот', slideId: 'func-4' },
 ];
 
-function pickSupportedVideoMimeType(): string {
-  if (typeof MediaRecorder === 'undefined') return 'video/webm';
-  const candidates = [
-    'video/webm;codecs=vp9,opus',
-    'video/webm;codecs=vp8,opus',
-    'video/webm',
+function pickSupportedVideoMimeType(): {
+  mimeType: string;
+  format: VideoExportFormat;
+} {
+  if (typeof MediaRecorder === 'undefined') {
+    return { mimeType: 'video/webm', format: 'webm' };
+  }
+  const candidates: Array<{ mimeType: string; format: VideoExportFormat }> = [
+    { mimeType: 'video/webm;codecs=vp9,opus', format: 'webm' },
+    { mimeType: 'video/webm;codecs=vp8,opus', format: 'webm' },
+    { mimeType: 'video/webm', format: 'webm' },
+    { mimeType: 'video/mp4;codecs=avc1,mp4a.40.2', format: 'mp4' },
+    { mimeType: 'video/mp4', format: 'mp4' },
   ];
-  return (
-    candidates.find((mime) => MediaRecorder.isTypeSupported(mime)) ??
-    'video/webm'
+  const matched = candidates.find((c) =>
+    MediaRecorder.isTypeSupported(c.mimeType)
   );
+  return matched ?? { mimeType: '', format: 'webm' };
+}
+
+function triggerFileDownload(url: string, fileName: string): void {
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = fileName;
+  a.rel = 'noopener';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
 }
 
 function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
@@ -135,6 +146,8 @@ export function VideoStudioView({
   onUploadCustomAudio,
   onClearCustomAudio,
   onRestoreBuiltInAudio,
+  artifact,
+  onArtifactChange,
 }: VideoStudioViewProps) {
   const [options, setOptions] = useState<VideoExportOptions>({
     scope: 'current',
@@ -215,12 +228,28 @@ export function VideoStudioView({
   const [jobMessage, setJobMessage] = useState('');
   const [jobProgressPct, setJobProgressPct] = useState(0);
   const [jobError, setJobError] = useState<string | null>(null);
-  const [artifact, setArtifact] = useState<ExportArtifact | null>(null);
+  const [savedExports, setSavedExports] = useState<SavedExportItem[]>([]);
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const resultCardRef = useRef<HTMLDivElement | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const activeRecorderRef = useRef<MediaRecorder | null>(null);
   const cancelRenderFlagRef = useRef(false);
+
+  const refreshSavedExports = useCallback(() => {
+    fetch('/api/exports')
+      .then((res) => (res.ok ? res.json() : { items: [] }))
+      .then((data: { items?: SavedExportItem[] }) => {
+        if (Array.isArray(data.items)) {
+          setSavedExports(data.items);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    refreshSavedExports();
+  }, [refreshSavedExports]);
 
   const refreshDiskCache = useCallback(() => {
     fetchTtsCacheStatus({
@@ -416,15 +445,15 @@ export function VideoStudioView({
     };
   }, []);
 
-  // Revoke exported blob URLs when replaced or unmounted
+  // Scroll newly completed export result card into view so download buttons are unmistakable
   useEffect(() => {
-    return () => {
-      if (artifact?.isBlobUrl && artifact?.videoUrl) {
-        URL.revokeObjectURL(artifact.videoUrl);
-      }
-      if (artifact?.wavUrl) URL.revokeObjectURL(artifact.wavUrl);
-    };
-  }, [artifact]);
+    if (artifact && jobPhase === 'done' && resultCardRef.current) {
+      resultCardRef.current.scrollIntoView({
+        behavior: 'smooth',
+        block: 'nearest',
+      });
+    }
+  }, [artifact, jobPhase]);
 
   const handleQuickJump = (slideId: string) => {
     const idx = COURSE_SLIDES.findIndex((s) => s.id === slideId);
@@ -686,11 +715,7 @@ export function VideoStudioView({
       return;
     }
 
-    if (artifact?.isBlobUrl && artifact?.videoUrl) {
-      URL.revokeObjectURL(artifact.videoUrl);
-    }
-    if (artifact?.wavUrl) URL.revokeObjectURL(artifact.wavUrl);
-    setArtifact(null);
+    onArtifactChange(null);
     setJobError(null);
     setIsPreviewPlaying(false);
     cancelRenderFlagRef.current = false;
@@ -1005,8 +1030,11 @@ export function VideoStudioView({
         }
 
         const sizeMb = ((finJson.sizeBytes ?? 0) / (1024 * 1024)).toFixed(1);
-        setArtifact({
+        const mp4FileName = `python-course-level1-${options.resolution}.mp4`;
+        onArtifactChange({
           videoUrl: finJson.downloadUrl,
+          downloadUrl: finJson.downloadUrl,
+          fileName: mp4FileName,
           isBlobUrl: false,
           format: 'mp4',
           videoSizeMb: sizeMb,
@@ -1014,6 +1042,7 @@ export function VideoStudioView({
           srtText,
           totalDurationSec: totalExportSec,
           slideCount: selectedSlides.length,
+          createdAt: Date.now(),
         });
         setJobProgressPct(100);
         setJobPhase('done');
@@ -1021,7 +1050,7 @@ export function VideoStudioView({
         return;
       }
 
-      // Step 2B: Existing Real-Time Browser WebM MediaRecorder Export
+      // Step 2B: Real-Time Browser WebM/MP4 MediaRecorder Export
       setJobPhase('rendering');
       setJobMessage('Сборка динамического HD-видео (.webm) с анимацией кода…');
       setJobProgressPct(48);
@@ -1049,24 +1078,35 @@ export function VideoStudioView({
       }
       const combinedStream = new MediaStream(combinedTracks);
 
-      const mimeType = pickSupportedVideoMimeType();
-      const recorder = new MediaRecorder(combinedStream, {
-        mimeType,
+      const picked = pickSupportedVideoMimeType();
+      const recorderOptions: MediaRecorderOptions = {
         videoBitsPerSecond:
           options.resolution === '1080p' ? 5_500_000 : 3_000_000,
-      });
+      };
+      if (picked.mimeType) {
+        recorderOptions.mimeType = picked.mimeType;
+      }
+      const recorder = new MediaRecorder(combinedStream, recorderOptions);
       activeRecorderRef.current = recorder;
 
       const recordedChunks: Blob[] = [];
+      let recorderError: string | null = null;
       recorder.ondataavailable = (ev) => {
         if (ev.data && ev.data.size > 0) {
           recordedChunks.push(ev.data);
         }
       };
+      recorder.onerror = () => {
+        recorderError = 'Браузер прервал запись MediaRecorder.';
+      };
+
+      const finalMimeType = picked.mimeType || recorder.mimeType || 'video/webm';
+      const finalFormat: VideoExportFormat =
+        finalMimeType.includes('mp4') ? 'mp4' : picked.format;
 
       const recordingDone = new Promise<Blob>((resolve) => {
         recorder.onstop = () => {
-          resolve(new Blob(recordedChunks, { type: mimeType }));
+          resolve(new Blob(recordedChunks, { type: finalMimeType }));
         };
       });
 
@@ -1083,9 +1123,20 @@ export function VideoStudioView({
       const renderStartMs = performance.now();
 
       await new Promise<void>((resolve) => {
-        const drawFrame = () => {
-          if (cancelRenderFlagRef.current) {
-            resolve();
+        let finished = false;
+        let rafId = 0;
+        const finish = () => {
+          if (finished) return;
+          finished = true;
+          window.cancelAnimationFrame(rafId);
+          window.clearInterval(fallbackTimer);
+          resolve();
+        };
+
+        const stepFrame = () => {
+          if (finished) return;
+          if (cancelRenderFlagRef.current || recorderError) {
+            finish();
             return;
           }
           const elapsedSec = (performance.now() - renderStartMs) / 1000;
@@ -1093,7 +1144,7 @@ export function VideoStudioView({
           const activeEntry = renderFrameAtTime(clampedElapsed);
 
           const renderPct = Math.round(
-            48 + (clampedElapsed / totalExportSec) * 52
+            48 + (clampedElapsed / totalExportSec) * 51
           );
           setJobProgressPct(Math.min(99, renderPct));
           setJobMessage(
@@ -1101,38 +1152,83 @@ export function VideoStudioView({
           );
 
           if (elapsedSec >= totalExportSec) {
-            resolve();
-            return;
+            finish();
           }
-          window.requestAnimationFrame(drawFrame);
         };
-        window.requestAnimationFrame(drawFrame);
+
+        const rafLoop = () => {
+          stepFrame();
+          if (!finished) {
+            rafId = window.requestAnimationFrame(rafLoop);
+          }
+        };
+
+        // Keep rendering & finish reliably even if browser throttles rAF in a background tab
+        const fallbackTimer = window.setInterval(stepFrame, 120);
+        rafId = window.requestAnimationFrame(rafLoop);
       });
 
+      let videoBlob: Blob;
       if (recorder.state !== 'inactive') {
         recorder.stop();
+        videoBlob = await recordingDone;
+      } else {
+        videoBlob = new Blob(recordedChunks, { type: finalMimeType });
       }
-      const videoBlob = await recordingDone;
       await audioCtx.close().catch(() => {});
 
       if (cancelRenderFlagRef.current) return;
+      if (recorderError) {
+        throw new Error(recorderError);
+      }
+      if (videoBlob.size === 0) {
+        throw new Error(
+          'Запись завершилась с пустым файлом (0 байт). Попробуйте снова в активной вкладке браузера.'
+        );
+      }
 
       const videoUrl = URL.createObjectURL(videoBlob);
       const sizeMb = (videoBlob.size / (1024 * 1024)).toFixed(1);
+      const fileName = `python-course-level1-${options.resolution}.${finalFormat}`;
 
-      setArtifact({
+      const initialArtifact: VideoExportArtifact = {
         videoUrl,
+        downloadUrl: videoUrl,
+        fileName,
         isBlobUrl: true,
-        format: 'webm',
+        format: finalFormat,
         videoSizeMb: sizeMb,
         wavUrl,
         srtText,
         totalDurationSec: totalExportSec,
         slideCount: selectedSlides.length,
-      });
+        createdAt: Date.now(),
+      };
+      onArtifactChange(initialArtifact);
       setJobProgressPct(100);
       setJobPhase('done');
-      setJobMessage('Видео готово к просмотру и скачиванию.');
+      setJobMessage('Видео готово! Нажмите «Скачать видео» ниже.');
+
+      // Persist on server in background so it survives tab switches/reloads and has a direct HTTP download link
+      fetch(
+        `/api/exports?format=${finalFormat}&resolution=${options.resolution}&durationSec=${totalExportSec.toFixed(2)}&slideCount=${selectedSlides.length}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': finalMimeType },
+          body: videoBlob,
+        }
+      )
+        .then((res) => (res.ok ? res.json() : null))
+        .then((saved: SavedExportItem | null) => {
+          if (!saved?.id) return;
+          refreshSavedExports();
+          onArtifactChange({
+            ...initialArtifact,
+            id: saved.id,
+            downloadUrl: saved.downloadUrl,
+          });
+        })
+        .catch(() => {});
     } catch (err) {
       if (cancelRenderFlagRef.current) return;
       setJobPhase('error');
@@ -1141,6 +1237,15 @@ export function VideoStudioView({
           ? err.message
           : 'Произошла ошибка при генерации видео.'
       );
+    }
+  };
+
+  const handleDeleteSavedExport = async (id: string) => {
+    try {
+      await fetch(`/api/exports/${id}`, { method: 'DELETE' });
+      setSavedExports((prev) => prev.filter((item) => item.id !== id));
+    } catch {
+      // ignore delete errors
     }
   };
 
@@ -1374,8 +1479,61 @@ export function VideoStudioView({
               </p>
             )}
 
+            {/* Instant Above-The-Fold Download Strip directly under Action Bar when video is ready */}
+            {artifact && !isBusy && (
+              <div
+                data-testid="quick-download-bar"
+                className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--nb-green)] bg-[var(--nb-green-soft)] px-3 py-2.5"
+              >
+                <div className="flex items-center gap-2 text-xs font-semibold text-[var(--nb-green)]">
+                  <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    Видео готово ({artifact.format.toUpperCase()} ·{' '}
+                    {formatTimecode(artifact.totalDurationSec)} ·{' '}
+                    {artifact.videoSizeMb} МБ)
+                  </span>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    data-testid="quick-download-video-btn"
+                    onClick={() =>
+                      triggerFileDownload(artifact.downloadUrl, artifact.fileName)
+                    }
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg bg-[var(--nb-green)] px-3.5 text-xs font-semibold text-white transition-opacity hover:opacity-90 whitespace-nowrap"
+                  >
+                    <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>Скачать видео (.{artifact.format})</span>
+                  </button>
+                  {artifact.wavUrl && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        triggerFileDownload(
+                          artifact.wavUrl!,
+                          'python-course-level1-voice.wav'
+                        )
+                      }
+                      className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--nb-green)] bg-[var(--nb-bg)] px-2.5 text-xs font-medium text-[var(--nb-ink)] hover:opacity-90 whitespace-nowrap"
+                    >
+                      <Music className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>.wav</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDownloadSrt}
+                    className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-[var(--nb-green)] bg-[var(--nb-bg)] px-2.5 text-xs font-medium text-[var(--nb-ink)] hover:opacity-90 whitespace-nowrap"
+                  >
+                    <FileText className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>.srt</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Progress Bar during generation or batch synthesis */}
-            {(isBusy || jobPhase === 'done') && (
+            {(isBusy || (jobPhase === 'done' && !artifact)) && (
               <div className="mt-3 space-y-1.5 px-1">
                 <div className="flex items-center justify-between gap-2 text-xs">
                   <span className="truncate font-medium text-[var(--nb-ink)]">
@@ -1408,11 +1566,12 @@ export function VideoStudioView({
             </div>
           )}
 
-          {/* Exported Video Result Card */}
+          {/* Exported Video Result Card (Download buttons placed ABOVE the video player) */}
           {artifact && (
             <div
+              ref={resultCardRef}
               data-testid="export-result-card"
-              className="space-y-4 rounded-2xl border border-[var(--nb-green-line)] bg-[var(--nb-green-soft)] p-4"
+              className="space-y-3.5 rounded-2xl border border-[var(--nb-green-line)] bg-[var(--nb-green-soft)] p-4"
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-sm font-semibold text-[var(--nb-green)]">
@@ -1424,17 +1583,11 @@ export function VideoStudioView({
                 </div>
               </div>
 
-              <video
-                src={artifact.videoUrl}
-                controls
-                playsInline
-                className="aspect-video w-full rounded-xl border border-[var(--nb-line)] bg-black"
-              />
-
               <div className="flex flex-wrap items-center gap-2.5">
                 <a
-                  href={artifact.videoUrl}
-                  download={`python-course-level1-${options.resolution}.${artifact.format}`}
+                  href={artifact.downloadUrl}
+                  download={artifact.fileName}
+                  data-testid="download-video-link"
                   className="inline-flex h-10 items-center gap-2 rounded-lg bg-[var(--nb-btn-bg)] px-4 text-xs font-semibold text-white transition-opacity hover:opacity-90 whitespace-nowrap"
                 >
                   <Download className="h-4 w-4" aria-hidden="true" />
@@ -1460,6 +1613,70 @@ export function VideoStudioView({
                   <FileText className="h-4 w-4" aria-hidden="true" />
                   <span>Отдельные субтитры (.srt)</span>
                 </button>
+              </div>
+
+              <video
+                src={artifact.videoUrl}
+                controls
+                playsInline
+                className="aspect-video w-full rounded-xl border border-[var(--nb-line)] bg-black"
+              />
+            </div>
+          )}
+
+          {/* Persistent Saved Video Exports (survives tab switches and page refresh) */}
+          {savedExports.length > 0 && (
+            <div
+              data-testid="saved-exports-list"
+              className="space-y-2.5 rounded-2xl border border-[var(--nb-line)] bg-[var(--nb-surface)] p-4"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <h2 className="font-['Golos_Text',sans-serif] text-sm font-semibold text-[var(--nb-ink)]">
+                  Сохранённые видео ({savedExports.length})
+                </h2>
+                <span className="text-[11px] text-[var(--nb-muted)]">
+                  Доступны для скачивания в любой момент
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                {savedExports.map((item) => {
+                  const sizeMb = (item.sizeBytes / (1024 * 1024)).toFixed(1);
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--nb-line)] bg-[var(--nb-bg)] px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <p className="truncate text-xs font-semibold text-[var(--nb-ink)]">
+                          {item.fileName}
+                        </p>
+                        <p className="font-mono text-[11px] text-[var(--nb-muted)] tabular-nums">
+                          {item.slideCount} сл. · {formatTimecode(item.durationSec)} ·{' '}
+                          {sizeMb} МБ · {item.format.toUpperCase()}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-1.5">
+                        <a
+                          href={item.downloadUrl}
+                          download={item.fileName}
+                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--nb-btn-bg)] px-3 text-xs font-semibold text-white transition-opacity hover:opacity-90 whitespace-nowrap"
+                        >
+                          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>Скачать</span>
+                        </a>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSavedExport(item.id)}
+                          aria-label={`Удалить ${item.fileName}`}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-[var(--nb-line)] text-[var(--nb-muted)] hover:border-[var(--nb-red)] hover:text-[var(--nb-red)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             </div>
           )}
